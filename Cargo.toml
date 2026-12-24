@@ -1,0 +1,27 @@
+[workspace]
+resolver = "2"
+members = ["crates/core", "crates/reader", "crates/app"]
+
+[workspace.package]
+version = "0.2.0"
+edition = "2021"
+authors = ["Aashay-Git"]
+license = "MIT"
+repository = "https://github.com/Aashay-Git/yumemiru"
+
+# Only release builds are made, so there is one set of build files. Debug data is off to keep them small.
+[profile.release]
+opt-level = 3
+debug = false
+strip = true
+incremental = false
+lto = "thin"
+panic = "unwind"
+
+# Written the way that reads best here.
+[workspace.lints.clippy]
+chunks_exact_to_as_chunks = "allow"
+manual_is_multiple_of = "allow"
+manual_range_contains = "allow"
+needless_range_loop = "allow"
+too_many_arguments = "allow"

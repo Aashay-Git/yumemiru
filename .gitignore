@@ -1,0 +1,22 @@
+# What building makes
+/target/
+/release/
+*.exe
+
+# What the setup fetches
+/models/
+/runtime/
+/downloads/
+
+# What YumeMiru saves: settings, history, translations. Private.
+/data/
+
+*.gguf
+*.onnx
+*.dll
+*.zip
+*.log
+*.sqlite
+*.ymrec
+*.yumemiru
+__pycache__/

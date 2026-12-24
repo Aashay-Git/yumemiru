@@ -1,0 +1,17 @@
+[package]
+name = "yumemiru-reader"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+description = "Finds and reads Japanese text in a picture."
+
+[dependencies]
+yumemiru-core = { path = "../core" }
+# load-dynamic: the library is a file in the runtime folder. No download code is built in.
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic", "api-24"] }
+
+[lints]
+workspace = true

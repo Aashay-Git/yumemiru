@@ -1,0 +1,46 @@
+name: Something doesn't work
+description: YumeMiru doesn't start, misses text, covers something, or is slow
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Everything you write here is public. Please leave out text or pictures you'd rather keep to yourself.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+      description: A screenshot of the game helps a lot when text is missed or drawn wrong. Alt+2 hides the English, so one with and one without is best.
+    validations:
+      required: true
+  - type: input
+    id: game
+    attributes:
+      label: Which game or kind of game?
+      description: "For example: a visual novel, an RPG Maker game, a 3D game in Unity"
+  - type: input
+    id: version
+    attributes:
+      label: Version of YumeMiru
+      description: On the Advanced page, under "Right now"
+    validations:
+      required: true
+  - type: input
+    id: pc
+    attributes:
+      label: Your PC
+      description: "Windows version, graphics card and its memory, normal memory. For example: Windows 11, RTX 3060 12 GB, 16 GB"
+    validations:
+      required: true
+  - type: dropdown
+    id: translator
+    attributes:
+      label: Which translator?
+      options: [Best quality, Lighter, Both, I don't know]
+  - type: textarea
+    id: log
+    attributes:
+      label: The log
+      description: |
+        data\log.txt next to YumeMiru.exe. It holds no text from your games unless you switched on "Keep detailed records", but it can name games and folders on your PC. Read through it before you paste it.
+      render: text

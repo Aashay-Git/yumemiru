@@ -1,0 +1,15 @@
+name: An idea
+description: Something YumeMiru could do, or do better
+labels: [idea]
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would you like to do that you can't do now?
+    validations:
+      required: true
+  - type: textarea
+    id: more
+    attributes:
+      label: Anything else?
+      description: How you get by without it, or a program that does it well

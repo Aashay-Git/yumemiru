@@ -1,0 +1,15 @@
+[package]
+name = "yumemiru-core"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+description = "Text, layout, change detection, saved translations and prompts. Knows nothing about Windows or the models."
+
+[dependencies]
+rusqlite = { version = "0.44", features = ["bundled"] }
+
+[lints]
+workspace = true

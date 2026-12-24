@@ -1,0 +1,27 @@
+YumeMiru
+Play Japanese games in English, without internet.
+
+1. Open Setup.cmd. Windows may show it only as "Setup": it's the file, not the folder.
+   It asks which translator you want, then fetches the parts that aren't in this zip:
+   about 1 GB, and 4.6 GB for the lighter translator or 6.9 GB for the best one.
+   If it's interrupted, open it again and it carries on.
+   If Windows lacks Microsoft's Visual C++ Runtime, Setup offers to install it,
+   and Windows asks for your permission.
+
+2. Open YumeMiru.exe, then your game. YumeMiru asks once whether to translate it.
+   If it doesn't ask, click the small moon in the system tray (next to the clock), then "Add a game",
+   and choose the game from the open windows.
+
+3. Play. Alt+2 hides the English, Alt+3 pauses, and the moon in the system tray has everything else.
+
+Windows may say "Windows protected your PC", because these files aren't signed.
+"More info", then "Run anyway" opens them.
+
+Everything stays in this folder. To remove YumeMiru, open Uninstall.cmd.
+
+To update, quit YumeMiru, unpack the new zip over this folder, and open Setup.cmd once more.
+Your settings, names and history are in the folder "data" and stay.
+
+The guide, questions and answers, and the source code: https://github.com/Aashay-Git/yumemiru
+
+YumeMiru is free, under the MIT licence (LICENSE). What it's built on is listed in THIRD_PARTY.md.

@@ -1,0 +1,3 @@
+[target.x86_64-pc-windows-msvc]
+# So that YumeMiru.exe starts on a PC without the Visual C++ Runtime, and can say what's missing.
+rustflags = ["-C", "target-feature=+crt-static"]

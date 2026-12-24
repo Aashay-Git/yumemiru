@@ -1,0 +1,133 @@
+[
+  {
+    "id": "engine",
+    "name": "llama.cpp b13543, Vulkan build",
+    "what": "Runs the translator and the careful reader on your graphics card.",
+    "url": "https://github.com/ggml-org/llama.cpp/releases/download/b13543/llama-b13543-bin-win-vulkan-x64.zip",
+    "size": 31112158,
+    "sha256": "26a444a9daa1c3e5e60779a1e016a876ab5f43e42d8e7fb3171cd5a66dc4e916",
+    "unpack": {
+      "*": "runtime/llama-vulkan"
+    },
+    "needs": [
+      "runtime/llama-vulkan/llama-server.exe",
+      "runtime/llama-vulkan/ggml-vulkan.dll"
+    ],
+    "page": "https://github.com/ggml-org/llama.cpp/releases/tag/b13543",
+    "licence": "MIT",
+    "for": "all"
+  },
+  {
+    "id": "onnx",
+    "name": "ONNX Runtime 1.32.0",
+    "what": "Runs the two quick text readers on the processor.",
+    "url": "https://files.pythonhosted.org/packages/da/50/bcc038601b4c044f07925ac11dc04e8ad4bbea87db9b4b3a2ac0823c6ddb/onnxruntime-1.32.0-cp314-cp314-win_amd64.whl",
+    "size": 17123630,
+    "sha256": "2b08ee990d00ab2ee129c5e039f7339963335a4d76f5bd22bfb4f896ae1cec0a",
+    "unpack": {
+      "onnxruntime/capi/onnxruntime.dll": "runtime/ocr/onnxruntime.dll"
+    },
+    "needs": [
+      "runtime/ocr/onnxruntime.dll"
+    ],
+    "page": "https://pypi.org/project/onnxruntime/1.32.0/#files",
+    "licence": "MIT",
+    "for": "all"
+  },
+  {
+    "id": "finder",
+    "name": "meiki text detector",
+    "what": "Finds where the text is.",
+    "url": "https://huggingface.co/rtr46/meiki.text.detect.v0/resolve/a9cffa4f60cbf72ddb87edf19c6f98a01cd042e6/meiki.text.detect.v0.1.960x544.onnx",
+    "size": 14503825,
+    "sha256": "40b6a016667745cae7d3055929ae3b8b1e7716aac795f5904cd3c2c7c3b8404b",
+    "file": "runtime/ocr/meiki/meiki.text.detect.v0.1.960x544.onnx",
+    "page": "https://huggingface.co/rtr46/meiki.text.detect.v0",
+    "licence": "LGPL-3.0",
+    "for": "all"
+  },
+  {
+    "id": "meiki",
+    "name": "meiki text reader",
+    "what": "The first quick reader.",
+    "url": "https://huggingface.co/rtr46/meiki.txt.recognition.v0/resolve/a28cf5874dc2438ebb1c86336be26bcec51e3375/meiki.text.rec.v0.960x32.onnx",
+    "size": 18593254,
+    "sha256": "3e96bc772fbee9717e536a6353032bb944c3382dd2f6960ef4890decda43b000",
+    "file": "runtime/ocr/meiki/meiki.text.rec.v0.960x32.onnx",
+    "page": "https://huggingface.co/rtr46/meiki.txt.recognition.v0",
+    "licence": "LGPL-3.0",
+    "for": "all"
+  },
+  {
+    "id": "ppocr",
+    "name": "PP-OCRv5 mobile text reader",
+    "what": "The second quick reader. The two check each other.",
+    "url": "https://huggingface.co/PaddlePaddle/PP-OCRv5_mobile_rec_onnx/resolve/ed152b8b495f84de93cda5709d768548a9127622/inference.onnx",
+    "size": 16534782,
+    "sha256": "da72dc72ca4dc220df0dfde68c1dedc31c58d3e76a25871122e5056227d50092",
+    "file": "runtime/ocr/ppocr/inference.onnx",
+    "page": "https://huggingface.co/PaddlePaddle/PP-OCRv5_mobile_rec_onnx",
+    "licence": "Apache-2.0",
+    "for": "all"
+  },
+  {
+    "id": "ppocr-letters",
+    "name": "PP-OCRv5 list of letters",
+    "what": "Belongs to the reader above.",
+    "url": "https://huggingface.co/PaddlePaddle/PP-OCRv5_mobile_rec_onnx/resolve/ed152b8b495f84de93cda5709d768548a9127622/inference.yml",
+    "size": 148345,
+    "sha256": "5dfeb2777f6d0db8177d8128a8acfcf6e6276dc4ac73ea3bf0dc06d6a5e85d8e",
+    "file": "runtime/ocr/ppocr/inference.yml",
+    "page": "https://huggingface.co/PaddlePaddle/PP-OCRv5_mobile_rec_onnx",
+    "licence": "Apache-2.0",
+    "for": "all"
+  },
+  {
+    "id": "careful",
+    "name": "PaddleOCR-VL for manga",
+    "what": "The careful reader, for decorated letters the quick ones cannot settle.",
+    "url": "https://huggingface.co/LunarOilRig/PaddleOCR-VL-manga-GGUF/resolve/c22aca138c97341f2cdd544ec64063cd10456b72/PaddleOCR-VL-manga-Q4_K_M.gguf",
+    "size": 300218304,
+    "sha256": "1376446b5f4f5f443d74bba4bff81735f75cab4655a0200fb7aebd7129c569e6",
+    "file": "runtime/ocr/paddle-vl-manga/PaddleOCR-VL-manga-Q4_K_M.gguf",
+    "page": "https://huggingface.co/LunarOilRig/PaddleOCR-VL-manga-GGUF",
+    "licence": "Apache-2.0",
+    "for": "all"
+  },
+  {
+    "id": "careful-eye",
+    "name": "PaddleOCR-VL for manga, picture part",
+    "what": "Belongs to the reader above.",
+    "url": "https://huggingface.co/LunarOilRig/PaddleOCR-VL-manga-GGUF/resolve/c22aca138c97341f2cdd544ec64063cd10456b72/mmproj-Q8_0.gguf",
+    "size": 597565600,
+    "sha256": "8f93a5e7257b89da7e93f02fcd653825252886a07e372731aef5e3a2eee1dc88",
+    "file": "runtime/ocr/paddle-vl-manga/mmproj-Q8_0.gguf",
+    "page": "https://huggingface.co/LunarOilRig/PaddleOCR-VL-manga-GGUF",
+    "licence": "Apache-2.0",
+    "for": "all"
+  },
+  {
+    "id": "best",
+    "name": "Sugoi 14B Ultra",
+    "what": "The best translator. Needs a graphics card with 8 GB.",
+    "url": "https://huggingface.co/mradermacher/Sugoi-14B-Ultra-HF-i1-GGUF/resolve/82dc3fd9585cce2b5e28cd8898aba6cbdb8554e1/Sugoi-14B-Ultra-HF.i1-IQ3_M.gguf",
+    "size": 6916538848,
+    "sha256": "a89ec457e81c827d5cef66ee45b6a8cbf3fe19e4f1ff133c4ab27c587d1c5f40",
+    "file": "models/Sugoi-14B-Ultra-HF.i1-IQ3_M.gguf",
+    "page": "https://huggingface.co/mradermacher/Sugoi-14B-Ultra-HF-i1-GGUF",
+    "licence": "Apache-2.0",
+    "for": "best"
+  },
+  {
+    "id": "light",
+    "name": "Hy-MT3 7B heresy",
+    "what": "The lighter translator, for heavy 3D games and smaller graphics cards.",
+    "url": "https://huggingface.co/kalle07/Hy-MT3-7B-heresy-ara-GGUF/resolve/b7cff1dd47356c26e568c1563b455dd75b821e8a/Hy-MT3-7B-heresy-ara-Q4_K_M.gguf",
+    "size": 4624649024,
+    "sha256": "9e6d907bc94ee51154d8c9bf36edd40191128e0aaf05ec9775327079eec01ed6",
+    "file": "models/Hy-MT3-7B-heresy-ara-Q4_K_M.gguf",
+    "page": "https://huggingface.co/kalle07/Hy-MT3-7B-heresy-ara-GGUF",
+    "licence": "Apache-2.0",
+    "for": "light"
+  }
+]

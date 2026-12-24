@@ -1,0 +1,12 @@
+pub mod change;
+pub mod glossary;
+pub mod layout;
+pub mod menu;
+pub mod paint;
+pub mod picture;
+pub mod prompt;
+pub mod romaji;
+pub mod script;
+pub mod store;
+pub mod text;
+pub mod turn;
