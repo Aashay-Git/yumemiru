@@ -39,7 +39,11 @@ fn write(link: &Path, exe: &Path) -> Result<()> {
     }
 }
 
+/// Windows can write one folder in two ways, `PROGRA~1` and `Program Files`, so it's asked which file is meant.
 fn same(a: &Path, b: &Path) -> bool {
+    if let (Ok(a), Ok(b)) = (a.canonicalize(), b.canonicalize()) {
+        return a == b;
+    }
     a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
 }
 
@@ -83,7 +87,10 @@ mod tests {
         assert!(same(&target(&link).unwrap(), &exe));
         // Still known after the folder is gone.
         std::fs::remove_file(&exe).unwrap();
-        assert!(target(&link).is_some_and(|t| same(&t, &exe) && !t.exists()));
+        assert!(target(&link).is_some_and(|t| t.ends_with(r"夢 & more\YumeMiru.exe") && !t.exists()));
+        assert!(!same(&link, &exe));
+        let short = Path::new(r"C:\PROGRA~1");
+        assert!(!short.exists() || same(short, Path::new(r"C:\Program Files")));
         std::fs::write(&link, "no shortcut").unwrap();
         assert_eq!(target(&link), None);
     }
