@@ -3,10 +3,32 @@
 use std::io::{BufRead, BufReader, Error, ErrorKind, Read, Result, Write};
 use std::net::{Ipv4Addr, SocketAddrV4, TcpListener, TcpStream};
 use std::time::Duration;
+use windows::Win32::NetworkManagement::IpHelper::{GetExtendedTcpTable, MIB_TCPROW_OWNER_PID, TCP_TABLE_OWNER_PID_LISTENER};
+use windows::Win32::Networking::WinSock::AF_INET;
 
 /// A port nothing else is using.
 pub fn free_port() -> Result<u16> {
     Ok(TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?.local_addr()?.port())
+}
+
+/// Which program answers on this port, by its process number.
+pub fn owner(port: u16) -> Option<u32> {
+    let mut size = 0u32;
+    let mut b: Vec<u32> = vec![];
+    // The list can grow between asking for its size and reading it.
+    for _ in 0..5 {
+        let to = (!b.is_empty()).then_some(b.as_mut_ptr() as _);
+        if unsafe { GetExtendedTcpTable(to, &mut size, false, AF_INET.0 as u32, TCP_TABLE_OWNER_PID_LISTENER, 0) } == 0 && to.is_some() {
+            const ROW: usize = size_of::<MIB_TCPROW_OWNER_PID>() / 4;
+            let rows = b.get(1..1 + *b.first()? as usize * ROW)?.chunks_exact(ROW);
+            // State, address, port with its two bytes swapped, the other side's address and port, process.
+            let here = u32::from(Ipv4Addr::LOCALHOST).to_be();
+            return rows.filter(|r| r[1] == here && (r[2] as u16).to_be() == port).map(|r| r[5]).next();
+        }
+        b = vec![0; size as usize / 4 + 64];
+        size = b.len() as u32 * 4;
+    }
+    None
 }
 
 fn open(port: u16, wait: Duration) -> Result<TcpStream> {
@@ -56,8 +78,9 @@ pub fn ask(port: u16, key: &str, method: &str, path: &str, body: &str, wait: Dur
     if chunked {
         loop {
             h.clear();
+            // The last piece says that it's the last. Without it something broke off.
             if r.read_line(&mut h)? == 0 {
-                break;
+                return Err(ErrorKind::UnexpectedEof.into());
             }
             let n = usize::from_str_radix(h.trim().split(';').next().unwrap_or("0"), 16).unwrap_or(0);
             if n == 0 {
@@ -105,5 +128,48 @@ mod tests {
         assert_eq!(super::base64(b"Man"), "TWFu");
         assert_eq!(super::base64(b"Ma"), "TWE=");
         assert_eq!(super::base64(b"M"), "TQ==");
+    }
+
+    #[test]
+    fn a_port_is_known_to_belong_to_this_program() {
+        let l = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = l.local_addr().unwrap().port();
+        assert_eq!(super::owner(port), Some(std::process::id()));
+        drop(l);
+        assert_eq!(super::owner(port), None);
+    }
+
+    /// What's heard when the engine says this and then closes the connection.
+    fn heard(answer: &'static str) -> std::io::Result<Vec<String>> {
+        use std::io::{Read, Write};
+        let l = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = l.local_addr().unwrap().port();
+        let t = std::thread::spawn(move || {
+            let (mut s, _) = l.accept().unwrap();
+            // Closing it with something unread would be an error at the other end.
+            let mut asked = Vec::new();
+            while !asked.ends_with(b"\r\n\r\n") {
+                let mut b = [0; 512];
+                let n = s.read(&mut b).unwrap();
+                asked.extend(&b[..n]);
+            }
+            s.write_all(answer.as_bytes()).unwrap();
+        });
+        let mut v = Vec::new();
+        let r = super::ask(port, "", "GET", "/", "", std::time::Duration::from_secs(5), |l| {
+            v.push(l.to_string());
+            true
+        });
+        t.join().unwrap();
+        r.map(|_| v)
+    }
+
+    #[test]
+    fn an_answer_that_breaks_off_is_an_error() {
+        const HEAD: &str = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n";
+        let (whole, cut) = (format!("{HEAD}3\r\none\r\n4\r\n\ntwo\r\n0\r\n\r\n"), format!("{HEAD}3\r\none\r\n"));
+        assert_eq!(heard(whole.leak()).unwrap(), ["one", "two"]);
+        assert!(heard(cut.leak()).is_err());
+        assert!(heard("HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\none").is_err());
     }
 }

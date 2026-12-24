@@ -348,42 +348,56 @@ fn share_out(game: Option<String>, names: bool) {
     let title = title.unwrap_or("YumeMiru games".into());
     let name = file_name(game.as_deref().unwrap_or_default(), &title, if names && game.is_some() { "names" } else { "" });
     let r = match game.as_ref().filter(|_| names) {
-        Some(g) => ask_file(Some(&name), w!("Export the names"), w!("Text"), w!("*.txt")).map(|p| share::write_names(&root, g, &p)),
+        Some(g) => {
+            ask_file(Some(&name), w!("Export the names"), w!("Text"), w!("*.txt")).map(|p| share::write_names(&root, g, &p).map(|_| 0))
+        }
         None => ask_file(Some(&name), w!("Export to a file that anyone can read"), w!("YumeMiru names and translations"), SHARED)
             .map(|p| share::write(&root, game.as_deref(), &p)),
     };
-    if let Some(Err(e)) = r {
-        crate::log!("couldn't export: {e}");
-        say(&format!("The file couldn't be written. {e}"));
+    r.into_iter().for_each(exported);
+}
+
+/// Tell the player when a file wasn't written, or not with everything in it.
+fn exported<E: std::fmt::Display>(r: Result<usize, E>) {
+    match r {
+        Ok(lost) => share::left_out(lost).iter().for_each(|s| say(s)),
+        Err(e) => {
+            crate::log!("couldn't export: {e}");
+            say(&format!("The file wasn't written. {e}"));
+        }
     }
 }
 
-/// All hidden games, but only as long as they're shown.
+/// All hidden games.
 fn secrets(w: &Win) -> Vec<share::Secret> {
-    let games = w.view.book.private.games.iter().filter(|_| w.unlocked);
-    games.map(|h| (crate::games::file_name(&h.exe), h.code.clone())).collect()
+    let mut all: Vec<share::Secret> = Vec::new();
+    for h in &w.view.book.private.games {
+        let name = crate::games::free_name(&h.exe, |n| all.iter().any(|a| a.0.eq_ignore_ascii_case(n)));
+        all.push((name, h.code.clone()));
+    }
+    all
 }
 
 fn secrets_out() {
-    let Some((root, all)) = WIN.with(|w| w.borrow().as_ref().map(|w| (w.view.root.clone(), secrets(w)))) else { return };
+    let shown = |w: &Win| w.unlocked.then(|| (w.view.root.clone(), secrets(w)));
+    let Some((root, all)) = WIN.with(|w| w.borrow().as_ref().and_then(shown)) else { return };
     let to = ask_file(Some("games.yumemiru"), w!("Export to a file that anyone can read"), w!("YumeMiru names and translations"), SHARED);
-    if let Some(Err(e)) = to.map(|p| share::write_hidden(&root, &all, &p)) {
-        crate::log!("couldn't export: {e}");
-        say(&format!("The file couldn't be written. {e}"));
-    }
+    to.map(|p| share::write_hidden(&root, &all, &p)).into_iter().for_each(exported);
 }
 
 fn share_in(game: Option<String>, names: bool) {
-    let Some((root, secret)) = WIN.with(|w| w.borrow().as_ref().map(|w| (w.view.root.clone(), secrets(w)))) else { return };
+    let Some((root, secret, unlocked)) = WIN.with(|w| w.borrow().as_ref().map(|w| (w.view.root.clone(), secrets(w), w.unlocked))) else {
+        return;
+    };
     // Its lines are in use, and an incognito session would take them out again.
     if !names && with_app(|a| a.playing()) == Some(true) {
         return say("Close the game first. Then YumeMiru can add to what's saved.");
     }
     let r = match game.as_ref().filter(|_| names) {
         Some(g) => ask_file(None, w!("Import names"), w!("Names, or a YumeMiru export"), w!("*.txt;*.yumemiru"))
-            .map(|p| share::read_names(&root, g, &p)),
+            .map(|p| share::read_names(&root, g, &secret, &p)),
         None => ask_file(None, w!("Import names and translations"), w!("YumeMiru names and translations"), SHARED)
-            .map(|p| share::read(&root, game.as_deref(), &secret, &p)),
+            .map(|p| share::read(&root, game.as_deref(), &secret, unlocked, &p)),
     };
     match r {
         Some(Ok(got)) => {

@@ -174,14 +174,30 @@ pub fn open(root: &Path, game: &str) -> Result<Store, Box<dyn std::error::Error 
     }
 }
 
-/// A history as normal text, or all records.
-pub fn as_text(root: &Path, game: Option<&str>) -> String {
+/// To take everything out of it. A file that turns out to be damaged is an error then, not a new and empty one.
+pub fn open_whole(root: &Path, game: &str) -> Result<Store, Box<dyn std::error::Error + Send + Sync>> {
+    let s = open(root, game)?;
+    if DAMAGED.lock().unwrap().iter().any(|g| g == game) {
+        return Err("The saved translations of a game are damaged. The damaged file was kept in YumeMiru's folder data\\games, and new ones were begun.".into());
+    }
+    Ok(s)
+}
+
+/// A history as normal text, or all records, and how many lines of it can't be read any more.
+pub fn as_text(root: &Path, game: Option<&str>) -> Result<(String, usize), Box<dyn std::error::Error + Send + Sync>> {
     let Some(g) = game else {
         let mut all: Vec<PathBuf> = files(root).into_iter().filter(|f| f.game.is_none()).map(|f| f.path).collect();
         all.sort();
-        return all.iter().map(|p| journal::read(p)).collect();
+        let (mut text, mut lost) = (String::new(), 0);
+        for p in &all {
+            let (s, n) = journal::read(p)?;
+            text += &s;
+            lost += n;
+        }
+        return Ok((text, lost));
     };
-    open(root, g).map_or(String::new(), |s| store::as_text(&s.history(), clock::written))
+    let (all, lost) = open_whole(root, g)?.whole_history()?;
+    Ok((store::as_text(&all, clock::written), lost))
 }
 
 /// Lock what earlier versions kept in plain text. The plain files go once everything in them is in its new place.
@@ -395,6 +411,12 @@ impl Session {
             dir,
             incognito,
         }
+    }
+
+    /// The game's files are called something else from now on.
+    pub fn rename(&mut self, root: &Path, game: &str) {
+        self.game = game.into();
+        self.names_at = names_file(root, game);
     }
 
     /// Before something is saved for the first time: what couldn't be opened at the start may be free now.
@@ -710,7 +732,7 @@ mod tests {
         assert!(!g.exists() && !d.join("data/journal/1.jsonl").exists());
         let h = open(&d, "a").unwrap().history();
         assert_eq!((h.len(), h[1].en.as_str(), clock::written(h[0].at).as_str()), (2, "No", "2026-05-20 10:00"));
-        assert_eq!(journal::read(&d.join("data/journal/1.records")), "{\"a\":1}\n{\"b\":2}\n");
+        assert_eq!(journal::read(&d.join("data/journal/1.records")).unwrap(), ("{\"a\":1}\n{\"b\":2}\n".into(), 0));
         lock_old(&d);
         assert_eq!(open(&d, "a").unwrap().history().len(), 2, "a second time changes nothing");
         std::fs::remove_dir_all(&d).unwrap();

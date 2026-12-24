@@ -31,7 +31,7 @@ So far it has been tested on one PC: a laptop with an NVIDIA RTX 4060 (8 GB), 16
 
 Windows may say **"Windows protected your PC"** at step 2 or 3, because neither file is signed: a certificate costs money every year. **More info**, then **Run anyway** opens it. If you'd rather not trust a stranger's program, that's sensible: all of the code is here, and you can [build it yourself](#building-it-yourself).
 
-To remove YumeMiru, open **Uninstall.cmd** in its folder. It closes YumeMiru, takes it off the programs that start with Windows and out of the Start menu, and deletes it with everything the setup fetched. It asks whether your names, history and settings should go too. Files that aren't YumeMiru's stay.
+To remove YumeMiru, open **Uninstall.cmd** in its folder. It closes YumeMiru, takes it off the programs that start with Windows and out of the Start menu, and deletes it with everything the setup fetched, and Locale Emulator if you put it there. It asks whether your names, history and settings should go too. Files that aren't YumeMiru's stay.
 
 ### Which translator?
 

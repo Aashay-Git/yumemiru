@@ -12,7 +12,10 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $root = Split-Path $PSScriptRoot -Parent
 $parts = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'parts.json') -Raw | ConvertFrom-Json
-$downloads = Join-Path $root 'downloads'
+# A name of its own: somebody may unpack YumeMiru right beside their own "Downloads".
+$downloads = Join-Path $root 'setup-downloads'
+# Setup.cmd passes on a path that ends with a backslash and a quote with that quote in it.
+if ($From) { $From = $From.Trim('"') }
 # The newest one, straight from Microsoft. It changes now and then, so its signature is checked instead of a checksum.
 $runtime = 'https://aka.ms/vc14/vc_redist.x64.exe'
 
@@ -24,10 +27,15 @@ function Test-Sum($path, $part) {
     (Get-Item -LiteralPath $path).Length -eq $part.size -and (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -eq $part.sha256
 }
 
+# All files that come out of an archive.
+function Get-Unpacked($part) {
+    if ($part.files) { $part.files | ForEach-Object { $part.unpack.'*' + '/' + $_ } } else { $part.needs }
+}
+
 # Where a file is. Translators may also lie in a folder inside "models".
 function Find-Part($part) {
     if ($part.unpack) {
-        foreach ($n in $part.needs) { if (-not (Test-Path -LiteralPath (Join-Path $root $n))) { return $null } }
+        foreach ($n in Get-Unpacked $part) { if (-not (Test-Path -LiteralPath (Join-Path $root $n))) { return $null } }
         return Join-Path $root $part.needs[0]
     }
     $p = Join-Path $root $part.file

@@ -243,6 +243,8 @@ impl Keeper {
         let (mut wanted, mut met) = (false, false);
         let mut closed_since: Option<Instant> = None;
         let (mut fails, mut failed_at, mut errors) = (0u32, Instant::now(), 0);
+        // The chips couldn't be asked for, so everything is on the processor.
+        let mut guessed = false;
         // What was saved before each game was opened.
         let mut sessions: HashMap<String, Session> = HashMap::new();
         let wishes = |s: &Settings| (s.output, s.endings, s.name_order, s.instruction.clone());
@@ -268,6 +270,14 @@ impl Keeper {
         while !sh.stopping() {
             // The settings of one game never go with the files of another: incognito would delete the wrong session.
             let game = self.game.lock().unwrap().clone();
+            // Hidden while it's played, or shown again: the session goes on.
+            for (from, to) in std::mem::take(&mut *sh.renamed.lock().unwrap()) {
+                if let Some(mut s) = sessions.remove(&from) {
+                    s.rename(&self.root, &to);
+                    sessions.insert(to.clone(), s);
+                }
+                last = last.map(|l| if l == from { to } else { l });
+            }
             let Some(set) = sh.set_of(game.as_deref()) else {
                 nap(Duration::from_millis(20));
                 continue;
@@ -300,7 +310,13 @@ impl Keeper {
                     Err(e) => {
                         (fails, failed_at) = (fails + 1, Instant::now());
                         log!("couldn't ask for the graphics chips ({fails}): {e}");
-                        if !spells {
+                        if fails >= 3 {
+                            // A broken driver, for example. Slow is better than nothing. The next game asks again.
+                            log!("going on without a graphics chip");
+                            *self.chips.lock().unwrap() = Some(Arc::new(Chips::unknown()));
+                            guessed = true;
+                            failed_at = failed_at.checked_sub(rest(fails)).unwrap_or(failed_at);
+                        } else if !spells {
                             let t = format!("The translator couldn't start. Trying again in {} seconds. {e}", rest(fails).as_secs());
                             sh.say(&t);
                             trouble = Some(t);
@@ -360,6 +376,9 @@ impl Keeper {
                     (current, warned) = (None, None);
                     // The question about room may come back too.
                     asked = None;
+                    if std::mem::take(&mut guessed) {
+                        *self.chips.lock().unwrap() = None;
+                    }
                 }
                 if let Some(s) = sessions.get_mut(g) {
                     go_incognito(s, &mut current, set.incognito);
@@ -525,6 +544,9 @@ impl Keeper {
                     Err(e) => {
                         (fails, failed_at) = (fails + 1, Instant::now());
                         log!("translator failed to start ({fails}): {e}");
+                        if std::mem::take(&mut guessed) {
+                            *self.chips.lock().unwrap() = None;
+                        }
                         let again = if have == Translators::default() && p.own.is_none() || files.is_none() {
                             String::new()
                         } else {
@@ -648,8 +670,9 @@ mod tests {
             assert_eq!(plan(mode, &[(false, 4096)]), nowhere);
             assert_eq!(plan(mode, &[]), nowhere);
             assert_eq!(plan(mode, &[(false, 4096), (true, 8000)]), (true, Chip::Side, Chip::Main));
-            // However little a built-in chip says it has, it takes from the PC's own memory.
-            assert_ne!(plan(mode, &[(true, 2048)]).1, Chip::Processor);
+            // A PC with 16 GB, and one with 8.
+            assert_ne!(plan(mode, &[(true, 8000)]).1, Chip::Processor);
+            assert_eq!(plan(mode, &[(true, 4000)]), nowhere);
         }
         assert_eq!(plan(Mode::Auto, &[(false, 6144)]), (true, Chip::Main, Chip::Processor));
         assert_eq!(plan(Mode::Auto, &[(false, 8188)]), (false, Chip::Main, Chip::Processor));
@@ -749,6 +772,35 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    #[test]
+    fn a_pc_whose_chips_cant_be_asked_for_translates_on_the_processor() {
+        let d = Temp::new("no-chips");
+        parts::pretend_engine(&d);
+        let sh = Arc::new(Shared::default());
+        sh.use_settings(Some("a"), Arc::new(Settings { incognito: true, ..Default::default() }));
+        let k = Keeper {
+            sh: sh.clone(),
+            root: d.to_path_buf(),
+            job: Arc::new(Job::new().unwrap()),
+            chips: Default::default(),
+            strong: Default::default(),
+            game: Arc::new(Mutex::new(Some("a".to_string()))),
+            plan: Default::default(),
+        };
+        sh.target.store(1, Ordering::Relaxed);
+        let thread = std::thread::spawn(move || k.think());
+        let t = Instant::now();
+        // Then it's only the translator that's missing here.
+        while !sh.note.lock().unwrap().contains(NO_TRANSLATOR) {
+            assert!(t.elapsed() < Duration::from_secs(30));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // It really tried before.
+        assert!(t.elapsed() > rest(1) + rest(2));
+        sh.quit.store(true, Ordering::Relaxed);
+        thread.join().unwrap();
+    }
+
     /// The translating thread with games to open, but without any translator. It ends with the test.
     struct Play {
         sh: Arc<Shared>,
@@ -829,6 +881,53 @@ mod tests {
         fn drop(&mut self) {
             self.quit();
         }
+    }
+
+    #[test]
+    fn incognito_also_deletes_what_was_saved_before_the_game_was_hidden() {
+        let p = Play::new("hidden-meanwhile");
+        p.say("a", "Before");
+        p.open("a", 1, false);
+        p.say("a", "Dream");
+        let code = "hidden-0000000a";
+        crate::hidden::rename(&p.d, "a", code).unwrap();
+        p.sh.renamed.lock().unwrap().push(("a".into(), code.into()));
+        p.open(code, 1, false);
+        p.say(code, "Another dream");
+        assert_eq!(p.history(code), ["Before", "Dream", "Another dream"]);
+        p.open(code, 1, true);
+        assert_eq!(p.history(code), ["Before"]);
+    }
+
+    #[test]
+    fn lines_on_the_screen_are_only_saved_under_their_own_game() {
+        let p = Play::new("two-games");
+        p.open("a", 1, false);
+        p.open("b", 2, false);
+        // On the screen is something of B, and the translating thread still has A.
+        p.sh.new_game("b");
+        p.sh.use_settings(Some("a"), Arc::new(Settings::default()));
+        *p.game.lock().unwrap() = Some("a".into());
+        std::thread::sleep(Duration::from_millis(500));
+        let word = |t: &str| {
+            let r = yumemiru_core::picture::Rect::new(20.0, 20.0, 320.0, 50.0);
+            crate::scene::Item::new(yumemiru_core::layout::Para {
+                rect: r,
+                lines: vec![r],
+                kind: yumemiru_core::layout::Kind::Label,
+                units: vec![t.into()],
+                has_cursor: false,
+                tall: false,
+                over: vec![],
+                rows: vec![],
+            })
+        };
+        p.sh.scene.lock().unwrap().items = vec![word("はじめから")];
+        std::thread::sleep(Duration::from_millis(1500));
+        assert!(!p.sh.scene.lock().unwrap().items[0].done());
+        p.sh.use_settings(Some("b"), Arc::new(Settings::default()));
+        *p.game.lock().unwrap() = Some("b".into());
+        p.round();
     }
 
     #[test]

@@ -104,8 +104,6 @@ struct App {
     sh: Arc<Shared>,
     keeper: keeper::Keeper,
     book: Book,
-    /// Names whose files go as soon as nothing uses them any more.
-    leaving: Vec<String>,
     /// The settings as they apply to the game being played.
     set: Arc<Settings>,
     painter: Painter,
@@ -303,7 +301,7 @@ impl App {
                 }
             }
         }
-        self.leaving.retain(|n| !hidden::erase(&self.root, n));
+        self.clear_up();
         self.story(f, next_front);
         if !next_front && self.forced.is_none() && !f.is_invalid() && !self.sh.paused.load(Ordering::Relaxed) {
             self.watch.look(f, &self.book);
@@ -320,7 +318,7 @@ impl App {
                     let name = name.clone();
                     // Its settings first, so nothing of it is written down that shouldn't be.
                     self.apply(Some(&name));
-                    self.sh.new_game();
+                    self.sh.new_game(&name);
                     self.page_keys(false);
                     if self.set.incognito {
                         log!("a game is visible");
@@ -329,7 +327,7 @@ impl App {
                         log!("game visible: {name}");
                     }
                     self.sh.slow.store(0, Ordering::Relaxed);
-                    self.leaving.retain(|l| *l != name);
+                    self.stays(&name);
                     *self.game.lock().unwrap() = Some(name);
                 }
                 self.sh.target.store(t_raw, Ordering::Relaxed);
@@ -511,10 +509,7 @@ impl App {
 
     /// Save after a change, and use it straight away.
     fn changed(&mut self) {
-        if let Err(e) = self.book.save() {
-            log!("couldn't save the settings: {e}");
-            self.sh.flash("Couldn't save the settings");
-        }
+        self.save();
         let g = self.game.lock().unwrap().clone();
         self.apply(g.as_deref());
     }
@@ -741,20 +736,37 @@ impl App {
         if on == hidden::is_code(&old) {
             return Ok(());
         }
-        let new = if on { hidden::Private::new_code() } else { games::file_name(exe) };
-        hidden::rename(&self.root, &old, &new)?;
-        self.leaving.push(old.clone());
-        self.leaving.retain(|l| *l != new);
-        self.book.renamed(&old, &new);
-        if on {
-            self.book.games.retain(|g| !g.eq_ignore_ascii_case(exe));
-            self.book.private.games.push(hidden::Hidden { exe: exe.into(), code: new.clone() });
-            log::forget(&self.root, &old);
-            self.book.forget_repair();
+        let before = self.book.clone();
+        let new = if on {
+            let code = hidden::Private::new_code();
+            self.book.drop_game(exe);
+            self.book.private.games.push(hidden::Hidden { exe: exe.into(), code: code.clone() });
+            code
         } else {
             self.book.private.games.retain(|h| h.code != old);
-            self.book.games.push(exe.into());
+            self.book.add_game(exe);
+            self.book.name(exe).unwrap_or_else(|| games::file_name(exe))
+        };
+        self.book.renamed(&old, &new);
+        // The new name has to be on the disk before the files have it, or nobody would know whose they are.
+        let saved = self.book.save().map_err(|e| {
+            log!("couldn't save the settings: {e}");
+            "YumeMiru couldn't save its settings, so nothing was changed. Try again in a moment.".to_string()
+        });
+        if let Err(e) = saved.and_then(|_| hidden::rename(&self.root, &old, &new)) {
+            self.book = before;
+            if let Err(e) = self.book.save() {
+                log!("couldn't save the settings: {e}");
+            }
+            return Err(e);
         }
+        if on {
+            log::forget(&self.root, &old);
+            self.book.forget_repair();
+        }
+        self.sh.renamed.lock().unwrap().push((old.clone(), new.clone()));
+        self.book.private.leaving.push(old.clone());
+        self.stays(&new);
         // It may be running. Then it goes on under the new name.
         if let Some((_, n)) = self.target.as_mut().filter(|t| t.1 == old) {
             *n = new;
@@ -768,6 +780,34 @@ impl App {
         Ok(())
     }
 
+    /// Delete the files of games that have another name now, or are gone, as soon as nothing uses them. Those that are left
+    /// are remembered for the next start.
+    fn clear_up(&mut self) {
+        let all = &mut self.book.private.leaving;
+        let n = all.len();
+        all.retain(|n| !hidden::erase(&self.root, n));
+        if all.len() < n {
+            self.save();
+        }
+    }
+
+    /// The files of this name are in use again, so they aren't deleted.
+    fn stays(&mut self, name: &str) {
+        let all = &mut self.book.private.leaving;
+        let n = all.len();
+        all.retain(|l| !l.eq_ignore_ascii_case(name));
+        if all.len() < n {
+            self.save();
+        }
+    }
+
+    fn save(&self) {
+        if let Err(e) = self.book.save() {
+            log!("couldn't save the settings: {e}");
+            self.sh.flash("Couldn't save the settings");
+        }
+    }
+
     /// Delete everything of a game. While it runs its file is in use and can only be emptied.
     fn erase_all(&mut self, code: &str) {
         self.with_saved(code, "couldn't delete what was saved", |s| s.clear_all());
@@ -779,7 +819,7 @@ impl App {
         drop(g);
         hidden::erase(&self.root, code);
         // Its empty file may still be open.
-        self.leaving.push(code.into());
+        self.book.private.leaving.push(code.into());
     }
 
     fn add_game(&mut self, exe: &str) {
@@ -787,15 +827,16 @@ impl App {
             return;
         }
         self.book.not_games.retain(|x| !x.eq_ignore_ascii_case(exe));
-        let name = games::file_name(exe);
-        self.leaving.retain(|l| *l != name);
+        let new = !self.book.games.iter().any(|x| x.eq_ignore_ascii_case(exe));
+        self.book.add_game(exe);
+        let Some(name) = self.book.name(exe) else { return };
+        self.stays(&name);
         // Choosing it again also means translating it again.
         if !self.book.translated(&name) {
             self.book.reset("translate", Some(&name));
             self.changed();
         }
-        if !self.book.games.iter().any(|x| x.eq_ignore_ascii_case(exe)) {
-            self.book.games.push(exe.into());
+        if new {
             self.changed();
         }
     }
@@ -843,10 +884,10 @@ impl App {
                 self.changed();
             }
             RemoveGame(exe, erase) => {
-                self.book.games.retain(|g| *g != exe);
-                // Two programs of one name share their files.
-                let name = games::file_name(&exe);
-                if erase && !self.book.games.iter().any(|g| games::file_name(g) == name) {
+                let name = self.book.name(&exe).unwrap_or_else(|| games::file_name(&exe));
+                self.book.drop_game(&exe);
+                // The same game may be there twice, from two folders. Those share their files.
+                if erase && !self.book.games.iter().any(|g| self.book.name(g).as_deref() == Some(&name)) {
                     self.erase_all(&name);
                     self.book.forget_game(&name);
                 }
@@ -870,7 +911,9 @@ impl App {
                     self.erase_all(&h.code);
                     self.book.forget_game(&h.code);
                 }
+                let leaving = std::mem::take(&mut self.book.private.leaving);
                 self.book.private = Default::default();
+                self.book.private.leaving = leaving;
                 self.book.forget_repair();
                 self.changed();
             }
@@ -971,7 +1014,7 @@ impl App {
             if !self.book.games.is_empty() {
                 let sub = CreatePopupMenu().ok()?;
                 for (i, g) in self.book.games.iter().enumerate() {
-                    let name = games::file_name(g);
+                    let name = self.book.name(g).unwrap_or_default();
                     add(sub, PICK_FORGET + i, &self.book.title(&name), tick(self.book.translated(&name)));
                 }
                 let _ = AppendMenuW(m, MF_POPUP, sub.0 as usize, w!("Library: which games to translate"));
@@ -1323,7 +1366,6 @@ fn run() -> Result<(), Error> {
         sh: sh.clone(),
         keeper,
         book,
-        leaving: vec![],
         set,
         painter,
         window,
@@ -1371,7 +1413,7 @@ fn run() -> Result<(), Error> {
     while most(1.2) && !(thinker.is_finished() && watcher.is_finished()) || incognito && most(6.0) && !thinker.is_finished() {
         std::thread::sleep(Duration::from_millis(50));
     }
-    with_app(|a| a.leaving.retain(|n| !hidden::erase(&a.root, n)));
+    with_app(App::clear_up);
     log!("closed");
     // The engines belong to a job that Windows ends together with this program.
     std::process::exit(0);

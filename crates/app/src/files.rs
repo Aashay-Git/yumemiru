@@ -72,6 +72,21 @@ pub fn write(p: &Path, b: &[u8]) -> Result<()> {
     r
 }
 
+/// The same for a file somewhere else, that the player chose. Nothing beside it is touched.
+pub fn write_out(p: &Path, b: &[u8]) -> Result<()> {
+    let beside = |n: u32| {
+        let mut s = p.as_os_str().to_owned();
+        s.push(format!(".new{n}"));
+        PathBuf::from(s)
+    };
+    let new = (1..).map(beside).find(|p| !p.try_exists().unwrap_or(true)).unwrap();
+    let r = File::create_new(&new).and_then(|mut f| f.write_all(b).and_then(|_| f.sync_all())).and_then(|_| std::fs::rename(&new, p));
+    if r.is_err() {
+        let _ = std::fs::remove_file(new);
+    }
+    r
+}
+
 /// A name that isn't taken yet, to put a file aside: `key.old.bin`, then `key.old2.bin`.
 pub fn aside(p: &Path) -> PathBuf {
     let part = |s: Option<&std::ffi::OsStr>| s.unwrap_or_default().to_string_lossy().into_owned();
@@ -121,6 +136,21 @@ impl Drop for Temp {
 mod tests {
     use super::*;
     use std::os::windows::fs::OpenOptionsExt;
+
+    #[test]
+    fn a_file_that_cant_be_replaced_stays_as_it_was() {
+        let d = Temp::new("write-out");
+        let p = d.join("backup.yumemiru");
+        std::fs::write(d.join("backup.yumemiru.new1"), "mine").unwrap();
+        write_out(&p, b"one").unwrap();
+        write_out(&p, b"two").unwrap();
+        let held = std::fs::OpenOptions::new().read(true).share_mode(1).open(&p).unwrap();
+        assert!(write_out(&p, b"three").is_err());
+        drop(held);
+        assert_eq!(std::fs::read(&p).unwrap(), b"two");
+        assert_eq!(std::fs::read(d.join("backup.yumemiru.new1")).unwrap(), b"mine");
+        assert_eq!(std::fs::read_dir(&*d).unwrap().filter(|e| e.as_ref().unwrap().path().is_file()).count(), 2);
+    }
 
     #[test]
     fn a_file_that_is_held_for_a_moment_is_not_missing() {

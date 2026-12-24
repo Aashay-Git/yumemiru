@@ -466,6 +466,8 @@ pub struct Book {
     per_game: BTreeMap<String, Table>,
     /// The programs that count as games.
     pub games: Vec<String>,
+    /// What the files of a game are called, where another one with the same program name was there first.
+    called: BTreeMap<String, String>,
     /// Games the player said no to, so they aren't asked about again.
     pub not_games: Vec<String>,
     /// Games behind a PIN. Kept in a file of its own.
@@ -561,6 +563,7 @@ impl Book {
             all: Table::new(),
             per_game: BTreeMap::new(),
             games: vec![],
+            called: BTreeMap::new(),
             not_games: vec![],
             looks: BTreeMap::new(),
             private: Private::default(),
@@ -572,8 +575,13 @@ impl Book {
             let _ = b.save();
             return Ok(b);
         };
-        let s = String::from_utf8_lossy(&raw);
-        b.read(s.trim_start_matches('\u{feff}'), false);
+        // Some editors save it in the letters of a Japanese Windows.
+        let s = files::text(&raw);
+        let broken = s.is_none();
+        b.read(s.unwrap_or_else(|| String::from_utf8_lossy(&raw).into_owned()).trim_start_matches('\u{feff}'), false);
+        if broken {
+            b.notes.push("some letters in it can't be read".into());
+        }
         if !b.notes.is_empty() {
             let _ = files::write(&before_repair(root), &raw).and_then(|_| b.save());
         }
@@ -595,7 +603,36 @@ impl Book {
         if let Some(c) = self.private.code_of(exe) {
             return Some(c.into());
         }
-        self.games.iter().find(|g| g.eq_ignore_ascii_case(exe)).map(|g| crate::games::file_name(g))
+        self.games.iter().find(|g| g.eq_ignore_ascii_case(exe)).map(|g| self.file_name(g))
+    }
+
+    fn file_name(&self, exe: &str) -> String {
+        let own = self.called.iter().find(|c| c.0.eq_ignore_ascii_case(exe));
+        own.map_or_else(|| crate::games::file_name(exe), |c| c.1.clone())
+    }
+
+    /// Put a game in the library, if it isn't there yet. When another one has the same program name, it gets a name of its
+    /// own for its files. Not when that one is gone: then it's the same game in another folder, and goes on with its files.
+    pub fn add_game(&mut self, exe: &str) {
+        if self.games.iter().any(|g| g.eq_ignore_ascii_case(exe)) {
+            return;
+        }
+        let others: Vec<String> = self.games.iter().filter(|g| Path::new(g).exists()).map(|g| self.file_name(g)).collect();
+        self.not_called(exe);
+        let name = crate::games::free_name(exe, |n| others.iter().any(|o| o.eq_ignore_ascii_case(n)));
+        if name != crate::games::file_name(exe) {
+            self.called.insert(exe.into(), name);
+        }
+        self.games.push(exe.into());
+    }
+
+    pub fn drop_game(&mut self, exe: &str) {
+        self.games.retain(|g| !g.eq_ignore_ascii_case(exe));
+        self.not_called(exe);
+    }
+
+    fn not_called(&mut self, exe: &str) {
+        self.called.retain(|e, _| !e.eq_ignore_ascii_case(exe));
     }
 
     /// The name to show for a game's files: the player's own, if there is one.
@@ -637,6 +674,11 @@ impl Book {
             match (k.as_str(), v) {
                 ("games", Value::Array(a)) => self.games = a.into_iter().filter_map(|g| g.as_str().map(str::to_string)).collect(),
                 ("not_games", Value::Array(a)) => self.not_games = a.into_iter().filter_map(|g| g.as_str().map(str::to_string)).collect(),
+                ("called", Value::Table(t)) => {
+                    // They become part of a path.
+                    let good = t.into_iter().filter_map(|(exe, n)| Some((exe, n.as_str().filter(|n| crate::share::fits(n))?.to_string())));
+                    self.called = good.collect();
+                }
                 ("per_game", Value::Table(g)) => {
                     for (name, v) in g {
                         let Value::Table(v) = v else { continue };
@@ -691,6 +733,10 @@ impl Book {
         s += "]\n\n# Games not to ask about.\nnot_games = [\n";
         self.not_games.iter().for_each(|g| s += &format!("    {},\n", quoted(g)));
         s += "]\n";
+        if !self.called.is_empty() {
+            s += "\n# What the files of a game are called here, where another one has the same program name.\n[called]\n";
+            self.called.iter().for_each(|(g, n)| s += &format!("{} = {}\n", quoted(g), quoted(n)));
+        }
         for (g, t) in self.per_game.iter().filter(|g| !g.1.is_empty() && !is_code(g.0)) {
             s += &format!("\n# Only for this game.\n[per_game.{}]\n", quoted(g));
             t.iter().for_each(|(k, v)| s += &format!("{k} = {}\n", written(v)));
@@ -708,6 +754,23 @@ impl Book {
         files::write(&file(&self.root), s.as_bytes())
     }
 
+    /// What a settings file would change that the player is otherwise warned about first.
+    pub fn risks(&self, s: &str) -> Result<Vec<String>, String> {
+        let mut new = self.clone();
+        new.take(s)?;
+        let games: Vec<Option<&str>> = std::iter::once(None).chain(new.per_game.keys().map(|g| Some(g.as_str()))).collect();
+        let why = |d: &Def, g: &Option<&str>| Some(new.value(d.key, *g)).filter(|v| self.value(d.key, *g) != *v).and_then(|v| (d.risk)(&v));
+        let mut all: Vec<String> = DEFS
+            .iter()
+            .filter_map(|d| games.iter().filter(|g| g.is_none() || d.per_game).find_map(|g| why(d, g)).map(|w| format!("{}: {w}", d.title)))
+            .collect();
+        let room = |b: &Book| Some(b.settings(None).space_mb).filter(|n| *n > 0).unwrap_or(u32::MAX);
+        if new.settings(None).when_full == WhenFull::Oldest && room(&new) < room(self) {
+            all.push("Room for saved files: There's less room than now, so the oldest files may be deleted straight away.".into());
+        }
+        Ok(all)
+    }
+
     /// Settings from a file somebody chose. The games in it are added to those that are here.
     pub fn take(&mut self, s: &str) -> Result<(), String> {
         if s.len() as u64 > LARGEST {
@@ -718,6 +781,7 @@ impl Book {
             all: Table::new(),
             per_game: BTreeMap::new(),
             games: vec![],
+            called: BTreeMap::new(),
             not_games: vec![],
             looks: BTreeMap::new(),
             private: self.private.clone(),
@@ -745,7 +809,20 @@ impl Book {
         };
         let hidden: Vec<String> = self.private.games.iter().map(|h| h.exe.clone()).collect();
         b.games.retain(|g| !hidden.iter().any(|h| h.eq_ignore_ascii_case(g)));
-        add(&mut b.games, &self.games, &hidden);
+        // What the files of the games here are called stays. New ones may keep the names from the file, if they're free.
+        let (new, named) = (std::mem::replace(&mut b.games, self.games.clone()), std::mem::replace(&mut b.called, self.called.clone()));
+        for g in new {
+            let name = named.iter().find(|n| n.0.eq_ignore_ascii_case(&g)).map(|n| n.1);
+            let known = b.games.iter().any(|x| x.eq_ignore_ascii_case(&g));
+            match name.filter(|n| !b.games.iter().any(|x| b.file_name(x).eq_ignore_ascii_case(n))) {
+                _ if known => {}
+                Some(n) => {
+                    b.called.insert(g.clone(), n.clone());
+                    b.games.push(g);
+                }
+                None => b.add_game(&g),
+            }
+        }
         let games = b.games.clone();
         add(&mut b.not_games, &self.not_games, &games);
         *self = b;
@@ -945,12 +1022,54 @@ pub fn key_name(held: u32, code: u32) -> Option<String> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn games_with_the_same_program_name_keep_apart() {
+        let d = files::Temp::new("same-name");
+        let exe = |folder: &str| {
+            let p = d.join(folder).join("RealLive.exe");
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(&p, "").unwrap();
+            p.display().to_string()
+        };
+        let (snow, rain, fog) = (exe("Snow"), exe("Rain"), exe("Fog"));
+        let mut b = book("");
+        b.root = d.to_path_buf();
+        b.add_game(&snow);
+        b.add_game(&rain);
+        b.add_game(&rain.to_uppercase());
+        let names = |b: &Book, all: &[&String]| all.iter().map(|g| b.name(g).unwrap_or_default()).collect::<Vec<_>>();
+        assert_eq!((names(&b, &[&snow, &rain]), b.games.len()), (vec!["RealLive".to_string(), "Rain - RealLive".into()], 2));
+        // It stays that way: after a restart, and when the first one is removed.
+        b.save().unwrap();
+        let mut b = Book::load(&d).unwrap();
+        assert!(b.notes.is_empty());
+        b.drop_game(&snow);
+        assert_eq!(names(&b, &[&snow, &rain]), ["", "Rain - RealLive"]);
+        // The same game in another folder: the old one is gone.
+        std::fs::remove_file(&rain).unwrap();
+        b.drop_game(&rain);
+        b.add_game(&snow);
+        std::fs::remove_file(&snow).unwrap();
+        b.add_game(&fog);
+        assert_eq!(names(&b, &[&snow, &fog]), ["RealLive", "RealLive"]);
+        // Settings from elsewhere change no names here, and can't lead out of the folder.
+        let from = format!(
+            "games = [{0}, {1}, {2}]\n[called]\n{0} = \"x\"\n{1} = \"RealLive\"\n{2} = \"..\\\\y\"\n",
+            quoted(&fog),
+            quoted(&exe("Rain")),
+            quoted("D:\\Hail\\RealLive.exe")
+        );
+        b.take(&from).unwrap();
+        assert_eq!(names(&b, &[&fog, &rain, &"D:\\Hail\\RealLive.exe".to_string()]), ["RealLive", "Rain - RealLive", "Hail - RealLive"]);
+    }
+
     fn book(s: &str) -> Book {
         let mut b = Book {
             root: PathBuf::new(),
             all: Table::new(),
             per_game: BTreeMap::new(),
             games: vec![],
+            called: BTreeMap::new(),
             not_games: vec![],
             looks: BTreeMap::new(),
             private: Private::default(),
@@ -1013,8 +1132,33 @@ mod tests {
         b.take("italic = true\nignore = \"0,0,100,1000; 5,5,5,5\"\ngames = ['D:\\b.exe']\n").unwrap();
         let s = b.settings(None);
         assert_eq!((s.text_size, s.italic, s.ignore.as_str()), (100, true, "0,0,100,1000"));
-        assert_eq!(b.games, ["D:\\b.exe", "D:\\a.exe", "\\\\mine\\a.exe"], "what the player added stays");
+        assert_eq!(b.games, ["D:\\a.exe", "\\\\mine\\a.exe", "D:\\b.exe"], "what the player added stays");
         assert_eq!(b.settings(Some("hidden-00000001")).text_size, 90);
+    }
+
+    #[test]
+    fn a_settings_file_doesnt_get_around_the_warnings() {
+        let b = book("japan_updates = true\n[per_game.a]\ntext_size = 200\n");
+        let risks = |s: &str| b.risks(s).unwrap().iter().map(|r| r.split_once(':').unwrap().0.to_string()).collect::<Vec<_>>();
+        assert!(risks("italic = true\njapan_updates = true\n[per_game.a]\ntext_size = 200\n").is_empty());
+        assert_eq!(risks("[per_game.b]\njapan_updates = false\ntext_size = 200\n"), ["Text size"]);
+        assert_eq!(risks("when_full = 'oldest'\nspace_mb = 50"), ["When there's no room left", "Room for saved files"]);
+        assert!(b.risks("<html>").is_err());
+        assert!(b.settings(None).japan_updates);
+    }
+
+    #[test]
+    fn a_settings_file_in_the_letters_of_a_japanese_windows_is_read() {
+        let d = files::Temp::new("sjis-settings");
+        let (start, end) = (b"games = ['D:\\".as_slice(), b"\\a.exe']\n".as_slice());
+        // \u{5922}, once in Shift-JIS and once broken off.
+        std::fs::write(file(&d), [start, &[0x96, 0xb2], end].concat()).unwrap();
+        let b = Book::load(&d).unwrap();
+        assert_eq!((b.games, b.notes.len()), (vec!["D:\\夢\\a.exe".to_string()], 0));
+        let raw = [start, "夢".as_bytes(), &[0xe5, 0xa4], end].concat();
+        std::fs::write(file(&d), &raw).unwrap();
+        assert_eq!(Book::load(&d).unwrap().notes.len(), 1);
+        assert_eq!(std::fs::read(before_repair(&d)).unwrap(), raw);
     }
 
     #[test]

@@ -172,23 +172,24 @@ impl Store {
         Ok(())
     }
 
-    /// Every saved translation whose Japanese is known. For those from older versions that's when it's in the history.
-    pub fn lines(&self) -> Vec<Line> {
-        let read: HashMap<Vec<u8>, String> = self.history().into_iter().map(|l| (self.lock.mark(&key(&l.jp)), l.jp)).collect();
-        let all = || -> R<Vec<Line>> {
-            let mut s = self.db.prepare("SELECT src, jp, kind, terms, model, en FROM saved ORDER BY at")?;
-            let rows = s.query_map([], |r| {
-                Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, Option<Vec<u8>>>(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get::<_, Vec<u8>>(5)?))
-            })?;
-            Ok(rows
-                .flatten()
-                .filter_map(|(src, jp, kind, terms, model, en)| {
-                    let jp = jp.and_then(|b| self.lock.show(&b)).or_else(|| read.get(&src).cloned())?;
-                    Some(Line { jp, kind, terms, model, en: self.lock.show(&en)? })
-                })
-                .collect())
-        };
-        all().unwrap_or_default()
+    /// Every saved translation, and how many can't be opened. Older versions didn't save the Japanese. Those lines are only
+    /// here when it's in the history.
+    pub fn lines(&self) -> R<(Vec<Line>, usize)> {
+        let read: HashMap<Vec<u8>, String> = self.whole_history()?.0.into_iter().map(|l| (self.lock.mark(&key(&l.jp)), l.jp)).collect();
+        let (mut all, mut lost) = (Vec::new(), 0);
+        let mut s = self.db.prepare("SELECT src, jp, kind, terms, model, en FROM saved ORDER BY at")?;
+        let mut rows = s.query([])?;
+        while let Some(r) = rows.next()? {
+            let (src, jp, en): (Vec<u8>, Option<Vec<u8>>, Vec<u8>) = (r.get(0)?, r.get(1)?, r.get(5)?);
+            let old = jp.is_none();
+            let jp = jp.and_then(|b| self.lock.show(&b)).or_else(|| read.get(&src).cloned());
+            match (jp, self.lock.show(&en)) {
+                (Some(jp), Some(en)) => all.push(Line { jp, kind: r.get(2)?, terms: r.get(3)?, model: r.get(4)?, en }),
+                (None, Some(_)) if old => {}
+                _ => lost += 1,
+            }
+        }
+        Ok((all, lost))
     }
 
     /// Bring over translations and the player's own words from somewhere else. What's here already stays.
@@ -224,12 +225,21 @@ impl Store {
 
     /// Every line the player wrote English for. There are never many.
     pub fn own(&self) -> Vec<(String, String)> {
-        let all = || -> R<Vec<(String, String)>> {
-            let mut s = self.db.prepare("SELECT jp, en FROM own ORDER BY at")?;
-            let rows = s.query_map([], |r| Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, Vec<u8>>(1)?)))?;
-            Ok(rows.flatten().filter_map(|(jp, en)| Some((self.lock.show(&jp)?, self.lock.show(&en)?))).collect())
-        };
-        all().unwrap_or_default()
+        self.all_own().unwrap_or_default().0
+    }
+
+    /// The same, and how many can't be opened.
+    pub fn all_own(&self) -> R<(Vec<(String, String)>, usize)> {
+        let (mut all, mut lost) = (Vec::new(), 0);
+        let mut s = self.db.prepare("SELECT jp, en FROM own ORDER BY at")?;
+        let mut rows = s.query([])?;
+        while let Some(r) = rows.next()? {
+            match (self.lock.show(&r.get::<_, Vec<u8>>(0)?), self.lock.show(&r.get::<_, Vec<u8>>(1)?)) {
+                (Some(jp), Some(en)) => all.push((jp, en)),
+                _ => lost += 1,
+            }
+        }
+        Ok((all, lost))
     }
 
     /// Let the translator have this line back. The history says what it said before.
@@ -265,18 +275,23 @@ impl Store {
         self.db.execute("UPDATE said SET jp=?2, en=?3 WHERE id=?1", params![id, self.lock.hide(jp), self.lock.hide(en)]).map(drop)
     }
 
-    /// The history, oldest first.
+    /// The history, oldest first, as far as it can be read.
     pub fn history(&self) -> Vec<Said> {
-        let all = || -> R<Vec<Said>> {
-            let mut s = self.db.prepare("SELECT id, at, jp, en FROM said ORDER BY at, id")?;
-            let rows = s.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, Vec<u8>>(2)?, r.get::<_, Vec<u8>>(3)?)))?;
-            // A line that can't be opened any more is left out.
-            Ok(rows
-                .flatten()
-                .filter_map(|(id, at, jp, en)| Some(Said { id, at, jp: self.lock.show(&jp)?, en: self.lock.show(&en)? }))
-                .collect())
-        };
-        all().unwrap_or_default()
+        self.whole_history().unwrap_or_default().0
+    }
+
+    /// The same, and how many lines can't be opened any more. Those are left out.
+    pub fn whole_history(&self) -> R<(Vec<Said>, usize)> {
+        let (mut all, mut lost) = (Vec::new(), 0);
+        let mut s = self.db.prepare("SELECT id, ifnull(at, 0), jp, en FROM said ORDER BY at, id")?;
+        let mut rows = s.query([])?;
+        while let Some(r) = rows.next()? {
+            match (self.lock.show(&r.get::<_, Vec<u8>>(2)?), self.lock.show(&r.get::<_, Vec<u8>>(3)?)) {
+                (Some(jp), Some(en)) => all.push(Said { id: r.get(0)?, at: r.get(1)?, jp, en }),
+                _ => lost += 1,
+            }
+        }
+        Ok((all, lost))
     }
 
     /// The number of the newest line in the history, or 0.
@@ -423,9 +438,12 @@ mod tests {
         s.put("はい。", Kind::Prose, 3, "a", "Yes.").unwrap();
         s.put("開始", Kind::Label, 0, "a", "Start").unwrap();
         s.db.execute("UPDATE saved SET jp=NULL", []).unwrap();
-        assert!(s.lines().is_empty());
+        assert!(s.lines().unwrap().0.is_empty());
         s.say("はい。", "Yes.").unwrap();
-        assert_eq!(s.lines(), [Line { jp: "はい。".into(), kind: Kind::Prose as i64, terms: 3, model: "a".into(), en: "Yes.".into() }]);
+        assert_eq!(
+            s.lines().unwrap().0,
+            [Line { jp: "はい。".into(), kind: Kind::Prose as i64, terms: 3, model: "a".into(), en: "Yes.".into() }]
+        );
     }
 
     /// Every letter one further along.

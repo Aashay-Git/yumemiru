@@ -115,6 +115,7 @@ fn draw(p: &mut Preview, s: &Settings, w: usize, h: usize, k: f32) -> Option<Pic
         w,
         h,
         content: Rect::new(0.0, 0.0, w as f32, h as f32),
+        ..Default::default()
     };
     if p.painter.is_none() {
         p.painter = Painter::new(s).ok();

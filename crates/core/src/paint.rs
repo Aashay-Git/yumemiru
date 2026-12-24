@@ -220,6 +220,10 @@ fn cut_off_ground(p: &Picture, r: &Rect) -> Option<[u8; 3]> {
 
 /// The box of a short text that isn't one flat colour, but has a border on both sides.
 pub fn bordered(p: &Picture, r: &Rect) -> Option<Rect> {
+    // Nothing of it is in the picture.
+    if r.x1 <= 0.0 || r.y1 <= 0.0 || r.x0 >= p.w as f32 || r.y0 >= p.h as f32 {
+        return None;
+    }
     let (h, edge) = (r.h(), border(p, r));
     let far = (12.0 * h) as usize;
     let (x0, x1) = ((r.x0.max(0.0) as usize).min(p.w - 1), (r.x1.max(0.0) as usize).min(p.w - 1));
@@ -2457,6 +2461,14 @@ mod tests {
         for i in (0..q.pic.w * q.pic.h).filter(|i| q.pic.px[i * 4 + 3] == 255) {
             assert!(color_dist(q.pic.at(i % q.pic.w, i / q.pic.w), ground) < 8, "{:?}", q.pic.at(i % q.pic.w, i / q.pic.w));
         }
+    }
+
+    #[test]
+    fn a_box_outside_the_picture_has_no_border() {
+        for r in [Rect::new(300.0, 10.0, 340.0, 30.0), Rect::new(-40.0, 10.0, -5.0, 30.0), Rect::new(10.0, 90.0, 60.0, 120.0)] {
+            assert!(bordered(&menu(), &r).is_none());
+        }
+        assert!(bordered(&Picture::new(0, 0), &Rect::new(0.0, 0.0, 10.0, 10.0)).is_none());
     }
 
     #[test]

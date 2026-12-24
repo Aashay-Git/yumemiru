@@ -21,7 +21,7 @@ struct Part {
     id: String,
     #[serde(default)]
     file: String,
-    /// For a part that comes as an archive: some of the files that come out of it.
+    /// For a part that comes as an archive: the files in it that YumeMiru can't do without.
     #[serde(default)]
     needs: Vec<String>,
     size: u64,
@@ -140,7 +140,10 @@ pub fn missing(root: &Path, own: bool) -> Missing {
     let shown = |s: &str| s.replace('/', "\\");
     for p in list().iter().filter(|p| p.used == Use::All) {
         let to = if p.id.starts_with("careful") { &mut m.helpful } else { &mut m.needed };
-        to.extend(p.needs.iter().filter(|n| !root.join(n).is_file()).map(|n| shown(n)));
+        let gone: Vec<_> = p.needs.iter().filter(|n| !root.join(n).is_file()).map(|n| shown(n)).collect();
+        // When none of them is there, one name says enough.
+        let most = if gone.len() == p.needs.len() { 1 } else { gone.len() };
+        to.extend(gone.into_iter().take(most));
         if !p.file.is_empty() {
             match find(root, p) {
                 None => to.push(shown(&p.file)),
@@ -157,6 +160,15 @@ pub fn missing(root: &Path, own: bool) -> Missing {
         m.needed.push(names.join(" or "));
     }
     m
+}
+
+/// Files with the names of the engine's, which do nothing.
+#[cfg(test)]
+pub fn pretend_engine(root: &Path) {
+    for n in &list().iter().find(|p| p.id == "engine").unwrap().needs {
+        std::fs::create_dir_all(root.join(n).parent().unwrap()).unwrap();
+        std::fs::write(root.join(n), "nothing").unwrap();
+    }
 }
 
 #[cfg(test)]
@@ -193,9 +205,12 @@ mod tests {
     fn an_engine_that_arrives_or_changes_is_noticed() {
         let dir = std::env::temp_dir().join(format!("yumemiru-engine-{}", std::process::id()));
         assert_eq!(engine(&dir), None);
-        put(&dir, "runtime/llama-vulkan/llama-server.exe", 5);
+        let needs = &list().iter().find(|p| p.id == "engine").unwrap().needs;
+        needs[1..].iter().for_each(|n| put(&dir, n, 5));
         assert_eq!(engine(&dir), None);
-        put(&dir, "runtime/llama-vulkan/ggml-vulkan.dll", 5);
+        let engines = |m: Missing| m.needed.into_iter().filter(|n| n.contains("llama-vulkan")).collect::<Vec<_>>();
+        assert_eq!(engines(missing(&dir, true)), ["runtime\\llama-vulkan\\llama-server.exe"]);
+        put(&dir, &needs[0], 5);
         let half = engine(&dir);
         assert!(half.is_some() && half == engine(&dir));
         put(&dir, "runtime/llama-vulkan/ggml-vulkan.dll", 9);

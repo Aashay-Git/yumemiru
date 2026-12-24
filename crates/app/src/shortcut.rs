@@ -40,7 +40,7 @@ fn write(link: &Path, exe: &Path) -> Result<()> {
 }
 
 /// Windows can write one folder in two ways, `PROGRA~1` and `Program Files`, so it's asked which file is meant.
-fn same(a: &Path, b: &Path) -> bool {
+pub fn same(a: &Path, b: &Path) -> bool {
     if let (Ok(a), Ok(b)) = (a.canonicalize(), b.canonicalize()) {
         return a == b;
     }

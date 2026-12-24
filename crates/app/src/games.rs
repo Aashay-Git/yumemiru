@@ -111,8 +111,29 @@ pub fn file_name(exe: &str) -> String {
     }
 }
 
+/// The same, for a game that needs another name because this one is `taken`: many games are built with the same engine, and
+/// their programs are called alike.
+pub fn free_name(exe: &str, taken: impl Fn(&str) -> bool) -> String {
+    let usual = file_name(exe);
+    let p = Path::new(exe);
+    let folder = p.parent().and_then(|d| d.file_name()).map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let stem = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let longer = format!("{folder} - {stem}");
+    let more = (2..).map(|n| format!("{longer} {n}"));
+    [usual, longer.clone()].into_iter().chain(more).find(|n| !taken(n)).unwrap_or(longer)
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_name_that_is_taken_gets_the_folder_in_front() {
+        let name = |exe, taken: &[&str]| super::free_name(exe, |n| taken.contains(&n));
+        assert_eq!(name(r"D:\Games\Snow\RealLive.exe", &[]), "RealLive");
+        assert_eq!(name(r"D:\Games\Snow\RealLive.exe", &["RealLive"]), "Snow - RealLive");
+        assert_eq!(name(r"D:\Games\Snow\RealLive.exe", &["RealLive", "Snow - RealLive"]), "Snow - RealLive 2");
+        assert_eq!(name(r"D:\Games\Snow\Game.exe", &["Snow - Game"]), "Snow - Game 2");
+    }
+
     #[test]
     fn names() {
         assert_eq!(super::file_name(r"D:\Games\Summer\SummerEp01.exe"), "SummerEp01");

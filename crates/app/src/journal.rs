@@ -72,23 +72,25 @@ fn locked(l: &str) -> Vec<u8> {
     [&(b.len() as u32).to_le_bytes()[..], &b].concat()
 }
 
-/// The records in a file, one on each line.
-pub fn read(p: &Path) -> String {
-    let raw = std::fs::read(p).unwrap_or_default();
+/// The records in a file, one on each line, and how many can't be read any more.
+pub fn read(p: &Path) -> std::io::Result<(String, usize)> {
+    let raw = std::fs::read(p)?;
     if p.extension().is_some_and(|e| e == "jsonl") {
-        return String::from_utf8_lossy(&raw).into_owned();
+        return Ok((String::from_utf8_lossy(&raw).into_owned(), 0));
     }
-    let (lock, mut b, mut out) = (crate::vault::lock(), &raw[..], String::new());
+    let (lock, mut b, mut out, mut lost) = (crate::vault::lock(), &raw[..], String::new(), 0);
     while let Some((n, rest)) = b.split_first_chunk::<4>() {
         let n = u32::from_le_bytes(*n) as usize;
         let Some(one) = rest.get(..n) else { break };
         if let Some(s) = lock.show(one) {
             out += &s;
             out.push('\n');
+        } else {
+            lost += 1;
         }
         b = &rest[n..];
     }
-    out
+    Ok((out, lost))
 }
 
 /// Lock a file that was written in plain text by an earlier version.

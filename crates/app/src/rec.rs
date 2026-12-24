@@ -12,6 +12,7 @@ const MOST: u64 = 3 << 30;
 pub struct Recorder {
     f: BufWriter<File>,
     prev: Vec<u8>,
+    size: (usize, usize),
     start: Instant,
     written: u64,
 }
@@ -61,14 +62,22 @@ fn unpack(prev: &mut [u8], d: &[u8]) {
 
 impl Recorder {
     pub fn create(p: &Path) -> Result<Recorder> {
-        Ok(Recorder { f: BufWriter::with_capacity(1 << 20, File::create(p)?), prev: vec![], start: Instant::now(), written: 0 })
+        Ok(Recorder {
+            f: BufWriter::with_capacity(1 << 20, File::create(p)?),
+            prev: vec![],
+            size: (0, 0),
+            start: Instant::now(),
+            written: 0,
+        })
     }
 
     pub fn add(&mut self, p: &Picture) -> Result<()> {
         if self.written > MOST {
             return Ok(());
         }
-        if self.prev.len() != p.px.len() {
+        // The player starts anew with a black picture for each new size, also when it has as many points as the one before.
+        if self.size != (p.w, p.h) {
+            self.size = (p.w, p.h);
             self.prev = vec![0; p.px.len()];
         }
         let d = pack(&self.prev, &p.px);
@@ -112,6 +121,27 @@ impl Player {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_window_turned_on_its_side_plays_back_right() {
+        let d = crate::files::Temp::new("turned");
+        let f = d.join("a.ymrec");
+        let mut r = Recorder::create(&f).unwrap();
+        let pictures: Vec<Picture> = [(20, 10), (10, 20)]
+            .map(|(w, h)| {
+                let mut p = Picture::new(w, h);
+                p.px.fill(7);
+                p
+            })
+            .into();
+        pictures.iter().for_each(|p| r.add(p).unwrap());
+        drop(r);
+        let mut p = Player::open(&f).unwrap();
+        for right in &pictures {
+            let got = p.next().unwrap().1;
+            assert_eq!((got.w, got.h, &got.px), (right.w, right.h, &right.px));
+        }
+    }
 
     #[test]
     fn recordings_play_back_exactly() {

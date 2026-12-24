@@ -111,6 +111,11 @@ impl Item {
 #[derive(Default)]
 pub struct Scene {
     pub items: Vec<Item>,
+    /// The game that all of this belongs to, by the name of its files. `None` in tests, where there's only one.
+    pub of: Option<String>,
+    /// Goes up with every game that's opened, and the number the newest picture was taken at.
+    pub visit: u64,
+    pub seen: u64,
     /// Where paragraphs are that will follow once a hard line in them has been read.
     pub settling: Vec<Rect>,
     /// The game's own letters and numbers that aren't Japanese, such as MP or a date. Learning mode keeps off them.
@@ -122,6 +127,20 @@ pub struct Scene {
     pub h: usize,
     /// Visible game area inside any fullscreen pillarboxes.
     pub content: Rect,
+}
+
+impl Scene {
+    pub fn is_of(&self, game: &str) -> bool {
+        self.of.as_deref().is_none_or(|g| g == game)
+    }
+    /// Was another game opened since the newest picture was taken? Then nothing that's read in it belongs here.
+    pub fn outdated(&self) -> bool {
+        self.seen != self.visit
+    }
+    /// From here on only pictures of the game that's open now are looked at.
+    pub fn catch_up(&mut self) {
+        self.seen = self.visit;
+    }
 }
 
 pub struct Shared {
@@ -157,6 +176,8 @@ pub struct Shared {
     pub wake: AtomicBool,
     /// Goes up with every new line of the story and everything the translator had to do.
     pub worked: AtomicU32,
+    /// Games whose files were given another name just now: from what, to what. The translating thread moves what it knows.
+    pub renamed: Mutex<Vec<(String, String)>>,
     /// Lines the player has just written better English for. The translator picks them up.
     pub fixed: Mutex<Vec<(String, String)>>,
     /// Which game's files are read for its story, and the story once it's found.
@@ -197,6 +218,7 @@ impl Default for Shared {
             wake: AtomicBool::new(false),
             worked: AtomicU32::new(0),
             fixed: Mutex::default(),
+            renamed: Mutex::default(),
             script: Mutex::default(),
             speeds: Mutex::default(),
             want_picture: AtomicBool::new(false),
@@ -215,7 +237,11 @@ impl Shared {
         *self.settings.write().unwrap() = (game.map(str::to_string), set);
     }
     /// Another game was opened, and its settings are in use. The lines so far are of the one before.
-    pub fn new_game(&self) {
+    pub fn new_game(&self, game: &str) {
+        let mut s = self.scene.lock().unwrap();
+        (s.items, s.settling, s.others) = Default::default();
+        (s.of, s.visit) = (Some(game.into()), s.visit + 1);
+        drop(s);
         self.history.lock().unwrap().clear();
         self.history_at.store(-1, Ordering::Relaxed);
     }

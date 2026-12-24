@@ -65,6 +65,8 @@ pub fn wanted(s: &crate::settings::Settings) -> Wanted {
 const ROOM_FOR_BEST: u32 = 7400;
 /// And this much for the lighter one, which takes about 4900, so that a game still fits next to it.
 const ROOM_FOR_LIGHT: u32 = 5500;
+/// A chip in the processor may take at most half of the PC's own memory, and with 8 GB that's too little for it.
+const ROOM_BUILT_IN: u32 = 4900;
 /// And this much for a translator, the careful reader and a game. On a card with 8 GB that has to hold all of them, a line
 /// takes up to 20 seconds.
 const ROOM_FOR_BOTH: u32 = 10_000;
@@ -161,7 +163,7 @@ impl Chips {
     /// Where a translator goes that was meant for this chip. A card that's too small for either of them leaves it to the
     /// chip in the processor, or else to the processor itself.
     pub fn with_room(&self, c: Chip) -> Chip {
-        let fits = |c: &Chip| self.card(*c).is_some_and(|c| c.built_in || c.memory >= ROOM_FOR_LIGHT);
+        let fits = |c: &Chip| self.card(*c).is_some_and(|c| c.memory >= if c.built_in { ROOM_BUILT_IN } else { ROOM_FOR_LIGHT });
         [c, Chip::Side].into_iter().find(fits).unwrap_or(Chip::Processor)
     }
 
@@ -222,24 +224,25 @@ fn told(program: &Path, args: &[&str], job: &Job, limit: Duration) -> Result<Str
 
 /// How much of a model goes on the graphics card, and how many threads help. Ours goes there whole. The engine finds out how
 /// much fits of any other one, and the processor does the rest. Those also shouldn't think aloud before they answer.
-fn effort(own: bool) -> Vec<String> {
-    let cores = std::thread::available_parallelism().map_or(4, |n| n.get() / 2).clamp(4, 16);
+/// `alone` is for ours when the processor does all of the translating.
+fn effort(own: bool, alone: bool) -> Vec<String> {
+    let cores = std::thread::available_parallelism().map_or(4, |n| n.get() / 2).clamp(4, 16).to_string();
     if own {
-        ["-ngl", "auto", "--fit", "on", "--reasoning-budget", "0", "-t", &cores.to_string()].map(String::from).into()
+        ["-ngl", "auto", "--fit", "on", "--reasoning-budget", "0", "-t", &cores].map(String::from).into()
     } else {
-        ["-ngl", "99", "-t", "4"].map(String::from).into()
+        ["-ngl", "99", "-t", if alone { &cores } else { "4" }].map(String::from).into()
     }
 }
 
 /// How the engine is started, all but where its output goes.
-fn server(root: &Path, chip: &str, model: &Path, own: bool, context: u32, port: u16, key: &str) -> Result<Command, Error> {
+fn server(root: &Path, chip: &str, model: &Path, own: bool, alone: bool, context: u32, port: u16, key: &str) -> Result<Command, Error> {
     // It starts in its own folder, so a path that's only right in this one's would lead nowhere.
     let program = std::path::absolute(root.join(SERVER))?;
     let mut c = Command::new(&program);
     c.arg("-m")
         .arg(std::path::absolute(model)?)
         .args(["--device", chip, "-c", &context.to_string(), "-np", "1"])
-        .args(effort(own))
+        .args(effort(own, alone))
         .args(["--host", "127.0.0.1", "--port", &port.to_string(), "--offline", "--no-ui", "--cache-ram", "0", "--load-mode", "dio"])
         // Every program can read the command line of another one, so the key isn't in it.
         .env("LLAMA_API_KEY", key)
@@ -290,10 +293,57 @@ fn hopeless(since_start: Duration, since_answer: Duration) -> bool {
     since_answer > Duration::from_secs(180) || since_start > Duration::from_secs(15 * 60)
 }
 
+/// What the translator said.
+#[derive(Debug, PartialEq)]
+pub struct Answer {
+    pub text: String,
+    /// It came to an end by itself. Otherwise it ran into the limit, and the rest is missing.
+    pub whole: bool,
+}
+
+/// An answer that comes in piece by piece.
+#[derive(Default)]
+struct Coming {
+    text: String,
+    /// Why it ended, once it has.
+    end: Option<String>,
+    problem: Option<String>,
+}
+
+impl Coming {
+    /// Take in a line of what the engine sends. Says whether there's more text now.
+    fn take(&mut self, line: &str) -> bool {
+        // An error can also come in the middle of an answer.
+        let said = line.strip_prefix("data: ").or(line.strip_prefix("error: ")).unwrap_or(line);
+        let v: Value = serde_json::from_str(said).unwrap_or_default();
+        if !v["error"].is_null() {
+            self.problem = Some(said.to_string());
+        }
+        let c = &v["choices"][0];
+        if let Some(why) = c["finish_reason"].as_str() {
+            self.end = Some(why.into());
+        }
+        let new = c["delta"]["content"].as_str().unwrap_or_default();
+        self.text.push_str(new);
+        !new.is_empty()
+    }
+
+    fn done(self, status: u16) -> Result<Answer, Error> {
+        match self {
+            Coming { problem: Some(p), .. } => Err(format!("engine answered {status}: {p}").into()),
+            Coming { end: Some(why), text, .. } if status == 200 => Ok(Answer { text, whole: why == "stop" }),
+            _ if status == 200 => Err("the engine stopped in the middle of an answer".into()),
+            _ => Err(format!("engine answered {status}").into()),
+        }
+    }
+}
+
 pub struct Engine {
     child: std::sync::Mutex<Child>,
     port: u16,
     key: String,
+    /// How long it may be silent. The processor alone needs a while before the first word.
+    patience: Duration,
 }
 
 impl Engine {
@@ -319,7 +369,9 @@ impl Engine {
         std::fs::create_dir_all(root.join("data"))?;
         let out = std::fs::File::create(root.join("data").join(log))?;
         let device = if own { chips.all_for(chip) } else { chips.name(chip).into() };
-        let mut child = server(root, &device, model, own, context, port, &key)?
+        let translator = log.contains("translate");
+        let alone = translator && device == "none";
+        let mut child = server(root, &device, model, own, alone, context, port, &key)?
             .args(extra)
             .stdin(Stdio::null())
             .stdout(out.try_clone()?)
@@ -327,17 +379,15 @@ impl Engine {
             .creation_flags(NO_WINDOW | BELOW_NORMAL)
             .spawn()?;
         job.hold(&mut child)?;
-        crate::meters::ENGINES.lock().unwrap().push(crate::meters::Running {
-            pid: child.id(),
-            translator: log.contains("translate"),
-            chip: chips.title(chip),
-        });
-        let e = Engine { child: child.into(), port, key };
+        crate::meters::ENGINES.lock().unwrap().push(crate::meters::Running { pid: child.id(), translator, chip: chips.title(chip) });
+        let e = Engine { child: child.into(), port, key, patience: Duration::from_secs(if alone { 300 } else { 60 }) };
         let t = Instant::now();
         let mut answered = t;
         loop {
-            match local::ask(e.port, &e.key, "GET", "/health", "", Duration::from_secs(3), |_| true) {
-                Ok(200) => return Ok(e),
+            // It answers this one without the key, which nobody else may get.
+            match local::ask(e.port, "", "GET", "/health", "", Duration::from_secs(3), |_| true) {
+                Ok(200) if local::owner(e.port) == Some(e.child.lock().unwrap().id()) => return Ok(e),
+                Ok(200) => return Err("another program took its place".into()),
                 // It's still loading.
                 Ok(503) => answered = Instant::now(),
                 _ => {}
@@ -360,32 +410,19 @@ impl Engine {
     }
 
     /// Ask for a translation. `part` gets the text so far as it grows. Return `false` from it to give up.
-    pub fn translate(&self, a: &Ask, mut part: impl FnMut(&str) -> bool) -> Result<Option<String>, Error> {
+    pub fn translate(&self, a: &Ask, mut part: impl FnMut(&str) -> bool) -> Result<Option<Answer>, Error> {
         let m: Vec<Value> = a.messages.iter().map(|(r, c)| json!({"role": r, "content": c})).collect();
         let b = json!({"messages": m, "temperature": a.temperature, "repeat_penalty": a.repeat_penalty, "top_k": 40, "top_p": 0.95, "min_p": 0.05,
             "max_tokens": a.max_tokens, "ignore_eos": a.ignore_end, "stream": true, "cache_prompt": true});
-        let (mut text, mut stopped, mut problem) = (String::new(), false, None);
-        let s = local::ask(self.port, &self.key, "POST", "/v1/chat/completions", &b.to_string(), Duration::from_secs(60), |l| {
-            let Some(d) = l.strip_prefix("data: ") else {
-                if l.starts_with('{') {
-                    problem = Some(l.to_string());
-                }
-                return true;
-            };
-            let v: Value = serde_json::from_str(d).unwrap_or_default();
-            if let Some(t) = v["choices"][0]["delta"]["content"].as_str().filter(|t| !t.is_empty()) {
-                text.push_str(t);
-                if !part(&text) {
-                    stopped = true;
-                    return false;
-                }
-            }
-            true
+        let (mut coming, mut stopped) = (Coming::default(), false);
+        let s = local::ask(self.port, &self.key, "POST", "/v1/chat/completions", &b.to_string(), self.patience, |l| {
+            stopped = coming.take(l) && !part(&coming.text);
+            !stopped
         })?;
-        if s != 200 {
-            return Err(format!("engine answered {s}: {}", problem.unwrap_or_default()).into());
+        if stopped {
+            return Ok(None);
         }
-        Ok((!stopped).then_some(text))
+        coming.done(s).map(Some)
     }
 
     /// The first use compiles graphics programs, which is slow. Do it before it's needed. True when writing goes so slowly
@@ -453,13 +490,36 @@ Available devices:
   Vulkan1: NVIDIA GeForce RTX 4070 (12282 MiB, 11000 MiB free)
 ";
 
+    #[test]
+    fn only_an_answer_that_came_to_its_end_counts() {
+        let come = |lines: &[&str]| {
+            let mut c = Coming::default();
+            lines.iter().for_each(|l| {
+                c.take(l);
+            });
+            c
+        };
+        const WORD: &str = r#"data: {"choices":[{"finish_reason":null,"delta":{"content":"Good"}}]}"#;
+        const STOP: &str = r#"data: {"choices":[{"finish_reason":"stop","delta":{}}]}"#;
+        const LIMIT: &str = r#"data: {"choices":[{"finish_reason":"length","delta":{}}]}"#;
+        let good = |whole| Answer { text: "Good".into(), whole };
+        assert_eq!(come(&[WORD, "", STOP, "data: [DONE]"]).done(200).unwrap(), good(true));
+        assert_eq!(come(&[WORD, LIMIT]).done(200).unwrap(), good(false));
+        assert!(come(&[WORD]).done(200).is_err());
+        for e in ["data: ", "error: ", ""] {
+            assert!(come(&[WORD, &format!(r#"{e}{{"error":{{"code":500}}}}"#), STOP]).done(200).is_err());
+        }
+        assert!(come(&[r#"{"error":{"code":401}}"#]).done(401).unwrap_err().to_string().contains("401"));
+        assert!(come(&[]).done(503).is_err());
+    }
+
     fn chips(text: &str) -> Chips {
         Chips { cards: cards(text), forced: (None, None) }
     }
 
     #[test]
     fn the_key_of_the_engine_is_not_on_its_command_line() {
-        let c = server(Path::new("here"), "Vulkan1", Path::new("here/a.gguf"), false, 2048, 1234, "secret").unwrap();
+        let c = server(Path::new("here"), "Vulkan1", Path::new("here/a.gguf"), false, false, 2048, 1234, "secret").unwrap();
         let args: Vec<_> = c.get_args().map(|a| a.to_string_lossy()).collect();
         assert!(!args.iter().any(|a| a.contains("secret") || a.contains("api-key")), "{args:?}");
         let env: Vec<_> = c.get_envs().filter_map(|(k, v)| Some((k.to_str()?, v?.to_str()?))).collect();

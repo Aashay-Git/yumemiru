@@ -1,16 +1,16 @@
 //! Translates what's on screen: saved translations first, then the model. Newest screen wins.
 
-use crate::engine::Engine;
+use crate::engine::{Answer, Engine};
 use crate::journal;
 use crate::log;
 use crate::readings;
 use crate::saved;
-use crate::scene::{Item, Shared};
+use crate::scene::{Item, Scene, Shared};
 use crate::settings::{Above, Endings, NameOrder, Output, Settings};
 use std::collections::VecDeque;
 use std::path::Path;
 use std::sync::atomic::Ordering;
-use std::sync::Arc;
+use std::sync::{Arc, MutexGuard};
 use std::time::{Duration, Instant, SystemTime};
 use yumemiru_core::glossary::{guess_line, with_entry, Glossary};
 use yumemiru_core::layout::Kind;
@@ -77,6 +77,17 @@ fn above(a: &Place, b: &Place) -> bool {
     let (a, b) = if a.1 == b.1 { (a.0, b.0) } else { (flat(a), flat(b)) };
     let shared = a.x1.min(b.x1) - a.x0.max(b.x0);
     a.y0 + 2.0 < b.y0 && shared > 0.3 * a.w().min(b.w())
+}
+
+/// The answer to one line, tidied. An answer that was cut off is as bad as none: it would be kept as if that were all.
+fn usable(src: &str, a: &Answer) -> Option<String> {
+    tidy(src, &a.text).filter(|_| a.whole)
+}
+
+/// The answers in a numbered list. When it was cut off, its last line is only half there.
+fn finished(a: &Answer, n: usize) -> Vec<Option<String>> {
+    let whole = if a.whole { a.text.len() } else { a.text.rfind('\n').unwrap_or(0) };
+    numbered(&a.text[..whole], n)
 }
 
 /// Which paragraph to translate now. `unsure` ones aren't finished being read, and what's below waits for them a little.
@@ -356,7 +367,7 @@ impl Brain {
 
     /// Notice who is speaking. A name seen a few times goes into the names list, where the player can change it.
     fn meet_speakers(&mut self, sh: &Shared) {
-        let s = sh.scene.lock().unwrap();
+        let Some(s) = self.scene(sh) else { return };
         for (i, line) in tags(&s.items) {
             let (jp, Some(en)) = (&s.items[i].para.units[0], &s.items[i].en[0]) else { continue };
             if en.is_empty() || menu::english(jp).is_some() {
@@ -648,8 +659,8 @@ impl Brain {
             for h in sh.history.lock().unwrap().iter_mut().filter(|h| text::key(&h.0) == k) {
                 h.1 = en.clone();
             }
-            Self::set(sh, &src, Kind::Prose, &en);
-            Self::set(sh, &src, Kind::Label, &en);
+            self.set(sh, &src, Kind::Prose, &en);
+            self.set(sh, &src, Kind::Label, &en);
         }
     }
 
@@ -734,9 +745,9 @@ impl Brain {
                 (shown || !waiting) && sh.wants()
             })?;
             let Some(a) = got else { return Ok(true) };
-            let good = tidy(src, &a);
-            self.record(sh, "ahead", src, &ask, &a, if good.is_some() { "used" } else { "unusable" }, t.elapsed().as_secs_f32());
-            sh.pace(t.elapsed().as_secs_f32(), a.len());
+            let good = usable(src, &a);
+            self.record(sh, "ahead", src, &ask, &a.text, if good.is_some() { "used" } else { "unusable" }, t.elapsed().as_secs_f32());
+            sh.pace(t.elapsed().as_secs_f32(), a.text.len());
             match good {
                 Some(en) => {
                     log!("ahead {:.2}s: {} => {}", t.elapsed().as_secs_f32(), log::words(src), log::words(&en));
@@ -753,13 +764,14 @@ impl Brain {
     /// English yet.
     fn show_part(&self, sh: &Shared, src: &str, so_far: &str, full: &[(String, String, String)]) -> (bool, bool) {
         let k = text::key(src);
-        let mut s = sh.scene.lock().unwrap();
+        // Something else may be waiting in the other game.
+        let Some(mut s) = self.scene(sh) else { return (false, true) };
         let mut shown = false;
         for it in s.items.iter_mut().filter(|i| i.para.kind == Kind::Prose) {
             if let Some(i) = it.para.units.iter().position(|u| text::key(u) == k) {
                 shown = true;
                 // Odd answers are mostly to very short lines. Check those before showing anything.
-                it.part = if text::japanese_count(src) < 5 || chatty(so_far) {
+                it.part = if text::japanese_count(src) < 5 || chatty(src, so_far) {
                     None
                 } else {
                     Some((i, self.ordered(so_far, full).trim().trim_start_matches(['"', '“']).to_string()))
@@ -803,7 +815,7 @@ impl Brain {
         }
         let set = sh.set();
         let learn = set.output == Output::Learn && readings::there();
-        let mut s = sh.scene.lock().unwrap();
+        let Some(mut s) = self.scene(sh) else { return false };
         let above = set.above_now(s.swapped) == Above::Romaji && set.output == Output::English && readings::there();
         let (mut any, mut read) = (false, Vec::new());
         for it in &mut s.items {
@@ -863,7 +875,7 @@ impl Brain {
     fn next(&self, sh: &Shared) -> Job {
         // How long a line has to stand still, on top of the usual. The player may change it at any time.
         let patience = Duration::from_millis(sh.set().patience as u64);
-        let s = sh.scene.lock().unwrap();
+        let Some(s) = self.scene(sh) else { return Job::Wait(Duration::from_millis(50)) };
         let mut soon: Option<Duration> = None;
         // Names first: it takes a moment, once for each speaker, and the lines can then use them.
         let tags = tags(&s.items);
@@ -956,9 +968,14 @@ impl Brain {
         Job::Wait(soon.unwrap_or(Duration::from_secs(1)))
     }
 
-    fn set(sh: &Shared, src: &str, kind: Kind, en: &str) {
+    /// What's on the screen, as long as it's this game's. Another one may have been opened a moment ago.
+    fn scene<'a>(&self, sh: &'a Shared) -> Option<MutexGuard<'a, Scene>> {
+        Some(sh.scene.lock().unwrap()).filter(|s| s.is_of(&self.game))
+    }
+
+    fn set(&self, sh: &Shared, src: &str, kind: Kind, en: &str) {
         let src_key = text::key(src);
-        let mut s = sh.scene.lock().unwrap();
+        let Some(mut s) = self.scene(sh) else { return };
         for it in s.items.iter_mut().filter(|i| i.para.kind == kind) {
             for i in 0..it.en.len() {
                 if text::key(&it.para.units[i]) == src_key {
@@ -1004,8 +1021,8 @@ impl Brain {
                 self.record(sh, "prose", src, &ask, &heard, "given up, no longer on screen", secs);
                 return Ok(());
             };
-            let good = tidy(src, &a);
-            self.record(sh, "prose", src, &ask, &a, if good.is_some() { "used" } else { "unusable" }, secs);
+            let good = usable(src, &a);
+            self.record(sh, "prose", src, &ask, &a.text, if good.is_some() { "used" } else { "unusable" }, secs);
             if let Some(en) = good {
                 log!(
                     "prose {:.2}s (first {:.2}s): {} => {}",
@@ -1028,13 +1045,13 @@ impl Brain {
                 let en = self.ordered(&en, &full);
                 self.remember(src, &en);
                 self.tell(sh, src, &en);
-                Self::set(sh, src, Kind::Prose, &en);
+                self.set(sh, src, Kind::Prose, &en);
                 return Ok(());
             }
-            log!("unusable answer for {}: {}", log::words(src), log::words(&a));
+            log!("unusable answer for {}: {}{}", log::words(src), log::words(&a.text), if a.whole { "" } else { " (cut off)" });
         }
         // Leave the Japanese rather than show nonsense.
-        Self::set(sh, src, Kind::Prose, "");
+        self.set(sh, src, Kind::Prose, "");
         Ok(())
     }
 
@@ -1051,7 +1068,7 @@ impl Brain {
             if n > shown && n < items.len() {
                 for (j, en) in items.iter().zip(&got) {
                     if let Some(en) = en.as_deref().and_then(|x| tidy(j, x)) {
-                        Self::set(sh, j, Kind::Label, &en);
+                        self.set(sh, j, Kind::Label, &en);
                     }
                 }
                 shown = n;
@@ -1062,17 +1079,20 @@ impl Brain {
         else {
             return Ok(());
         };
-        self.record(sh, "labels", &items.join(" / "), &ask, &a, "used", t.elapsed().as_secs_f32());
-        sh.pace(t.elapsed().as_secs_f32(), a.len());
-        for (j, en) in items.iter().zip(numbered(&a, items.len())) {
+        self.record(sh, "labels", &items.join(" / "), &ask, &a.text, "used", t.elapsed().as_secs_f32());
+        sh.pace(t.elapsed().as_secs_f32(), a.text.len());
+        let got = finished(&a, items.len());
+        // When it was cut off, those it didn't get to are asked again in the next round. There are fewer each time.
+        let reached = if a.whole { items.len() } else { got.iter().rposition(Option::is_some).map_or(items.len(), |n| n + 1) };
+        for (j, en) in items.iter().zip(got).take(reached) {
             let en = en.and_then(|x| tidy(j, &x));
             log!("label {:.2}s: {} => {}", t.elapsed().as_secs_f32(), log::words(j), log::words(en.as_deref().unwrap_or("(none)")));
             match en {
                 Some(en) => {
                     self.keep(j, Kind::Label, &en);
-                    Self::set(sh, j, Kind::Label, &en);
+                    self.set(sh, j, Kind::Label, &en);
                 }
-                None => Self::set(sh, j, Kind::Label, ""),
+                None => self.set(sh, j, Kind::Label, ""),
             }
         }
         Ok(())
@@ -1085,9 +1105,9 @@ impl Brain {
             None => {
                 let ask = self.style.name(jp);
                 let Some(a) = e.translate(&ask, |_| sh.wants())? else { return Ok(()) };
-                self.record(sh, "name", jp, &ask, &a, "used", t.elapsed().as_secs_f32());
+                self.record(sh, "name", jp, &ask, &a.text, "used", t.elapsed().as_secs_f32());
                 // More than a few words is an explanation, not a name.
-                tidy(jp, &a).filter(|a| a.split(' ').count() <= 5).map(|a| romaji::unbent(jp, a.trim_end_matches('.')))
+                usable(jp, &a).filter(|a| a.split(' ').count() <= 5).map(|a| romaji::unbent(jp, a.trim_end_matches('.')))
             }
         };
         // The translator says that it's a name. How it's read, the game itself or Windows knows better.
@@ -1097,7 +1117,7 @@ impl Brain {
         self.named.push(jp.into());
         if let Some(en) = en {
             self.keep(jp, Kind::Label, &en);
-            Self::set(sh, jp, Kind::Label, &en);
+            self.set(sh, jp, Kind::Label, &en);
             return Ok(());
         }
         // An answer from the button prompt is better than nothing.
@@ -1111,18 +1131,18 @@ impl Brain {
         let context: Vec<_> = self.context.iter().cloned().collect();
         let ask = self.style.prose(src, &context, &self.names_for(src), &self.wish, &self.glossary.people());
         let Some(a) = e.translate(&ask, |_| sh.wants())? else { return Ok(()) };
-        let en = tidy(src, &a);
-        self.record(sh, "said", src, &ask, &a, if en.is_some() { "used" } else { "unusable" }, t.elapsed().as_secs_f32());
+        let en = usable(src, &a);
+        self.record(sh, "said", src, &ask, &a.text, if en.is_some() { "used" } else { "unusable" }, t.elapsed().as_secs_f32());
         log!("said {:.2}s: {} => {}", t.elapsed().as_secs_f32(), log::words(src), log::words(en.as_deref().unwrap_or("(none)")));
         let Some(en) = en else { return self.labels(e, sh, &[src.to_string()]) };
         self.keep(src, Kind::Label, &en);
-        Self::set(sh, src, Kind::Label, &self.ordered(&en, &self.full_names(src)));
+        self.set(sh, src, Kind::Label, &self.ordered(&en, &self.full_names(src)));
         Ok(())
     }
 
     /// Find the English for words in another colour. Gives back one that has to be translated by itself first.
     fn colour_words(&mut self, sh: &Shared) -> Option<String> {
-        let mut s = sh.scene.lock().unwrap();
+        let mut s = self.scene(sh)?;
         let mut new = false;
         for it in s.items.iter_mut().filter(|i| i.tints.is_none() && i.done() && i.gone.is_none()) {
             let Some(marked) = it.marked.as_ref() else { continue };
@@ -1148,6 +1168,10 @@ impl Brain {
 
     /// Do one piece of work, or wait for some. Returns `true` when the model ran.
     pub fn step(&mut self, e: &Engine, sh: &Arc<Shared>) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
+        if self.scene(sh).is_none() {
+            std::thread::sleep(Duration::from_millis(20));
+            return Ok(false);
+        }
         self.learn_readings(sh);
         self.reread_names(sh);
         self.take_fixes(sh);
@@ -1215,6 +1239,18 @@ mod tests {
 
     fn place(x: f32, y: f32, age_ms: u64) -> Place {
         (Rect::new(x, y, x + 300.0, y + 60.0), None, Duration::from_millis(age_ms))
+    }
+
+    #[test]
+    fn half_an_answer_is_not_kept() {
+        let a = |text: &str, whole| Answer { text: text.into(), whole };
+        assert_eq!(usable("朝早くに起きた。", &a("I got up early.", true)).as_deref(), Some("I got up early."));
+        assert_eq!(usable("朝早くに起きた。", &a("I got up", false)), None);
+        let list = "1. Start\n2. Load\n3. Sett";
+        let got = |whole| finished(&a(list, whole), 3).into_iter().flatten().collect::<Vec<_>>();
+        assert_eq!(got(true), ["Start", "Load", "Sett"]);
+        assert_eq!(got(false), ["Start", "Load"]);
+        assert_eq!(finished(&a("1. Sta", false), 1), [None]);
     }
 
     #[test]
@@ -1290,7 +1326,7 @@ mod tests {
         sh.history_at.store(0, Ordering::Relaxed);
         // B is opened while A still translates a line.
         sh.use_settings(Some("b"), set);
-        sh.new_game();
+        sh.new_game("b");
         a.tell(&sh, "雨だ。", "It's raining.");
         a.tell(&sh, "雨だ。", "It's raining.");
         assert!(sh.history.lock().unwrap().is_empty());

@@ -11,5 +11,6 @@ rem A newer PowerShell may have left its own folders of modules here.
 set "PSModulePath="
 rem A folder can't be deleted while a window works in it.
 cd /d "%SystemRoot%"
+rem When its window is closed, PowerShell ends with a number below 0. That's an error too.
 rem One line, because Windows reads this file line by line and it's gone at the end of it.
-powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0setup\uninstall.ps1" %* & if errorlevel 1 (pause) else (pause & (goto) 2>nul & del "%~f0" & rd "%~dp0" 2>nul)
+powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0setup\uninstall.ps1" %* & if errorlevel 1 (pause) else if errorlevel 0 (pause & (goto) 2>nul & del "%~f0" & rd "%~dp0" 2>nul) else (pause)

@@ -95,10 +95,7 @@ pub fn is_game(exe: &str) -> bool {
     if steam.as_deref().is_some_and(|s| TOOLS.contains(&s)) {
         return false;
     }
-    // The program may lie a few folders down in the game's own.
-    let up: Vec<&Path> =
-        folder.ancestors().take(4).take_while(|a| a.file_name().is_some_and(|n| !n.eq_ignore_ascii_case("common"))).collect();
-    if up.iter().take(if steam.is_some() { 4 } else { 1 }).any(|d| GUARDS.iter().any(|g| d.join(g).exists())) {
+    if guarded(exe) {
         return false;
     }
     steam.is_some() || ENGINES.iter().any(|e| folder.join(e.replace('*', &stem)).exists())

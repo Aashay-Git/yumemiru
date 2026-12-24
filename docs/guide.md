@@ -164,7 +164,9 @@ If you forget the PIN, you can erase the hidden games, which deletes what was sa
 
 ## Backups, and moving to another PC
 
-The locked files can't be opened on another PC, or after Windows was installed again. So export first: **General > Names and translations** puts the names, your own words, history and saved translations into one file. Import it on the other side. Importing only adds, and what's already there stays.
+The locked files can't be opened on another PC, or after Windows was installed again. So export first: **General > Names and translations** puts the names, your own words, history and saved translations into one file. Import it on the other side. Importing only adds, and what's already there stays. If something saved is damaged and can't go into the file, YumeMiru tells you.
+
+**Advanced** can write all settings into a file and take them from one. If such a file switches on something that YumeMiru warns about, it asks first.
 
 Anyone who has that file can read it. Hidden games are left out of it. They have a backup of their own: open **General > Hidden games**, and **Export...** there puts all of them into one file. To import that file on another PC, hide the same games there first, because nothing of a hidden game is ever added in the open.
 

@@ -234,9 +234,17 @@ pub(super) fn settings_out() {
     let Some(to) = ask_file(Some("YumeMiru settings.toml"), w!("Export the settings"), w!("YumeMiru settings"), w!("*.toml")) else {
         return;
     };
-    if let Err(e) = std::fs::copy(crate::settings::file(&root), to) {
+    if let Err(e) = std::fs::read(crate::settings::file(&root)).and_then(|b| crate::files::write_out(&to, &b)) {
         say(&format!("The file couldn't be written. {e}"));
     }
+}
+
+/// Ask before a file switches on what the window warns about too.
+fn sure(risks: &[String]) -> bool {
+    let all: String = risks.iter().map(|r| format!("• {r}\n\n")).collect();
+    let text = format!("This file changes settings that YumeMiru warns about:\n\n{all}Use the file anyway?");
+    let window = WIN.with(|w| w.borrow().as_ref().map(|w| w.window));
+    unsafe { MessageBoxW(window, &HSTRING::from(text), w!("YumeMiru"), MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) == IDYES }
 }
 
 pub(super) fn settings_in() {
@@ -248,7 +256,16 @@ pub(super) fn settings_in() {
     };
     let said = match read(vec![]) {
         Err(e) => Some(format!("The file couldn't be read. {e}")),
-        Ok(b) => with_app(|a| a.take_settings(&String::from_utf8_lossy(&b))).and_then(Result::err),
+        Ok(b) => match crate::files::text(&b) {
+            None => Some(
+                "YumeMiru can't read the letters in this file. Open it in Notepad, save it with the encoding UTF-8, and try again.".into(),
+            ),
+            Some(s) => match with_app(|a| a.book.risks(&s)) {
+                Some(Err(e)) => Some(e),
+                Some(Ok(risks)) if !risks.is_empty() && !sure(&risks) => None,
+                _ => with_app(|a| a.take_settings(&s)).and_then(Result::err),
+            },
+        },
     };
     if let Some(s) = said {
         say(&s);

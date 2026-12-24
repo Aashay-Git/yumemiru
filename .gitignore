@@ -6,7 +6,7 @@
 # What the setup fetches
 /models/
 /runtime/
-/downloads/
+/setup-downloads/
 
 # What YumeMiru saves: settings, history, translations. Private.
 /data/

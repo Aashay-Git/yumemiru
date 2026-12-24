@@ -773,6 +773,9 @@ pub fn show(
     let grid = Arc::new(Grid::of(p));
     let stamp = || Some((grid.clone(), Instant::now()));
     let mut s = sh.scene.lock().unwrap();
+    if s.outdated() {
+        return false;
+    }
     let (turned, old): (Vec<Item>, Vec<Item>) = std::mem::take(&mut s.items).into_iter().partition(|i| i.turn.is_some());
     let (before, mut kept) = (old.len(), 0);
     // Text that fades out gets misread near the end, and a hard line is still being settled. Both keep their English.
@@ -935,7 +938,7 @@ pub fn show(
 /// Put the text of tilted pages on screen, keeping what hasn't changed.
 pub fn show_pages(sh: &Shared, p: &Picture, pages: &[Page], steady: impl Fn(&Rect) -> bool, again: bool) -> bool {
     let mut s = sh.scene.lock().unwrap();
-    if pages.is_empty() && s.items.iter().all(|i| i.turn.is_none()) {
+    if s.outdated() || pages.is_empty() && s.items.iter().all(|i| i.turn.is_none()) {
         return false;
     }
     let grid = Arc::new(Grid::of(p));
@@ -1028,6 +1031,14 @@ pub struct Live {
 
 impl Source for Live {
     fn get(&mut self, sh: &Shared) -> Got {
+        let mut s = sh.scene.lock().unwrap();
+        if s.outdated() {
+            // What's known so far is about the game before. Starting again gives a new picture, also of a still game.
+            s.catch_up();
+            self.cap = None;
+            return Got::Away;
+        }
+        drop(s);
         let t = sh.target.load(Ordering::Relaxed);
         if t == 0 || !sh.visible.load(Ordering::Relaxed) || sh.paused.load(Ordering::Relaxed) || unsafe { IsIconic(HWND(t as _)) }.as_bool()
         {
@@ -1316,6 +1327,10 @@ pub fn run(sh: Arc<Shared>, mut eyes: Eyes, strong: Careful, mut source: impl So
                 let n = v.len();
                 {
                     let mut s = sh.scene.lock().unwrap();
+                    if s.outdated() {
+                        // Another game was opened while this was read.
+                        continue;
+                    }
                     s.settling.clone_from(&eyes.settling);
                     s.others.clone_from(&eyes.others);
                 }
@@ -1389,6 +1404,26 @@ fn longer(now: &Grid, read: &Grid, p: &Para) -> bool {
 mod tests {
     use super::*;
     use yumemiru_core::layout::Kind;
+
+    #[test]
+    fn what_was_read_in_one_game_stays_out_of_the_next() {
+        let (sh, p) = (Shared::default(), Picture::new(320, 160));
+        let read = |sh: &Shared| {
+            let para = button_item(Rect::new(32.0, 32.0, 160.0, 64.0)).para;
+            show(sh, &p, vec![para], |_| false, |_| false, &[], |_| true, false, &[]);
+            sh.scene.lock().unwrap().items.len()
+        };
+        sh.new_game("a");
+        sh.scene.lock().unwrap().catch_up();
+        assert_eq!(read(&sh), 1);
+        // Another one is opened while the picture of the first is still being read.
+        sh.new_game("b");
+        assert_eq!(sh.scene.lock().unwrap().items.len(), 0);
+        assert_eq!(read(&sh), 0);
+        // The watching thread notices, and starts over with a picture of the new one.
+        assert!(matches!(Live::default().get(&sh), Got::Away));
+        assert_eq!(read(&sh), 1);
+    }
 
     #[test]
     fn a_failed_reading_is_tried_again_less_and_less_often() {

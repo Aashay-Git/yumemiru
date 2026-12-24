@@ -1,6 +1,7 @@
 //! Takes pictures of one window. Only that window is captured, so the overlay never sees itself.
 
 use crate::log;
+use std::time::{Duration, Instant};
 use windows::core::{factory, Interface, Result};
 use windows::Foundation::TimeSpan;
 use windows::Graphics::Capture::{Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession};
@@ -8,7 +9,7 @@ use windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
 use windows::Graphics::DirectX::DirectXPixelFormat;
 use windows::Graphics::SizeInt32;
 use windows::Win32::Foundation::{HWND, POINT, RECT};
-use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_HARDWARE;
+use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP};
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS};
 use windows::Win32::Graphics::Dxgi::IDXGIDevice;
@@ -41,23 +42,29 @@ pub struct Capture {
     /// The last logged sizes, to log them only when they change.
     shape: Option<(i32, i32, RECT, RECT)>,
     took: Option<[i32; 4]>,
+    /// The window got another size, and no picture came since then.
+    resized: Option<Instant>,
 }
 
 impl Capture {
     pub fn start(window: HWND, every_ms: i64) -> Result<Capture> {
         unsafe {
             let (mut device, mut context) = (None, None);
-            D3D11CreateDevice(
-                None,
-                D3D_DRIVER_TYPE_HARDWARE,
-                Default::default(),
-                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-                None,
-                D3D11_SDK_VERSION,
-                Some(&mut device),
-                None,
-                Some(&mut context),
-            )?;
+            let mut make = |by| {
+                D3D11CreateDevice(
+                    None,
+                    by,
+                    Default::default(),
+                    D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                    None,
+                    D3D11_SDK_VERSION,
+                    Some(&mut device),
+                    None,
+                    Some(&mut context),
+                )
+            };
+            // Without a graphics driver, as in some virtual PCs, Windows can do it in software.
+            make(D3D_DRIVER_TYPE_HARDWARE).or_else(|_| make(D3D_DRIVER_TYPE_WARP))?;
             let (device, context) = (device.unwrap(), context.unwrap());
             let winrt: IDirect3DDevice = CreateDirect3D11DeviceFromDXGIDevice(&device.cast::<IDXGIDevice>()?)?.cast()?;
             let item: GraphicsCaptureItem = factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()?.CreateForWindow(window)?;
@@ -69,7 +76,7 @@ impl Capture {
             let _ = session.SetIsBorderRequired(false);
             let _ = session.SetMinUpdateInterval(TimeSpan { duration: every_ms * 10_000 });
             session.StartCapture()?;
-            Ok(Capture { window, device, context, winrt, pool, session, size, staging: None, shape: None, took: None })
+            Ok(Capture { window, device, context, winrt, pool, session, size, staging: None, shape: None, took: None, resized: None })
         }
     }
 
@@ -86,7 +93,7 @@ impl Capture {
     /// Has the inside moved within the window since the last picture? A menu bar sliding in does that, and a still
     /// game sends no new picture, so what was read would end up in the wrong place.
     pub fn shifted(&self) -> bool {
-        self.took.is_some() && self.took != self.inside()
+        self.took.is_some() && self.took != self.inside() || self.resized.is_some_and(|t| t.elapsed() > Duration::from_millis(500))
     }
 
     /// The newest picture of the inside of the window, or `None` if nothing was drawn since the last call.
@@ -102,7 +109,7 @@ impl Capture {
         };
         let size = frame.ContentSize()?;
         if size != self.size {
-            self.size = size;
+            (self.size, self.resized) = (size, Some(Instant::now()));
             drop(frame);
             self.pool.Recreate(&self.winrt, DirectXPixelFormat::B8G8R8A8UIntNormalized, 2, size)?;
             return Ok(None);
@@ -154,6 +161,7 @@ impl Capture {
                 p.px[y * w as usize * 4..][..w as usize * 4].copy_from_slice(row);
             }
             self.context.Unmap(st, 0);
+            self.resized = None;
             self.took = Some([inner.left - outer.left, inner.top - outer.top, inner.right - inner.left, inner.bottom - inner.top]);
             Ok(Some(p))
         }

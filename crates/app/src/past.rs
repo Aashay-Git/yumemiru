@@ -15,6 +15,8 @@ pub struct Past {
     /// Which game the lines are of, oldest first.
     game: Option<String>,
     lines: Vec<Said>,
+    /// Another program has the file, so nobody knows what's in it.
+    held: bool,
     /// The newest one's number when they were read.
     newest: i64,
     /// Those with English by the player.
@@ -43,14 +45,20 @@ impl Win {
             self.past = Past { find: std::mem::take(&mut self.past.find), ..Default::default() };
             return;
         };
-        let Ok(s) = saved::open(&self.view.root, &g) else { return };
         let same = self.past.game.as_ref() == Some(&g);
+        let Ok(s) = saved::open(&self.view.root, &g) else {
+            // What's there of the same game can stay. The lines of another one can't.
+            if !same {
+                self.past = Past { game: Some(g), held: true, find: std::mem::take(&mut self.past.find), ..Default::default() };
+            }
+            return;
+        };
         let p = &mut self.past;
         p.lines = s.history();
         let own: HashSet<String> = s.own().into_iter().map(|o| key(&o.0)).collect();
         p.fixed =
             if own.is_empty() { HashSet::new() } else { p.lines.iter().filter(|l| own.contains(&key(&l.jp))).map(|l| l.id).collect() };
-        p.newest = s.newest();
+        (p.newest, p.held) = (s.newest(), false);
         if !same {
             p.most = SOME;
         }
@@ -93,7 +101,11 @@ impl Win {
         if self.past.lines.is_empty() {
             self.ui.text(
                 &Rect::new(r.x0, y, r.x1, y + 60.0),
-                "Nothing yet. Lines show up here while you play. With incognito on, nothing is kept.",
+                if self.past.held {
+                    "This history can't be opened right now. Another program may be using its file. Open this page again in a moment."
+                } else {
+                    "Nothing yet. Lines show up here while you play. With incognito on, nothing is kept."
+                },
                 ink(14.0, p.dim).wrap(),
             );
             return y + 60.0;
@@ -223,10 +235,8 @@ pub(super) fn export(game: Option<String>) {
         _ => "YumeMiru records.txt".into(),
     };
     let Some(p) = ask_file(Some(&name), w!("Export as normal text, which anyone can read"), w!("Text"), w!("*.txt")) else { return };
-    if let Err(e) = std::fs::write(p, saved::as_text(&root, game.as_deref())) {
-        crate::log!("couldn't export: {e}");
-        say(&format!("The file couldn't be written. {e}"));
-    }
+    let r = saved::as_text(&root, game.as_deref()).and_then(|(s, lost)| Ok(crate::files::write_out(&p, s.as_bytes()).map(|_| lost)?));
+    exported(r);
 }
 
 #[cfg(test)]

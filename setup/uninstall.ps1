@@ -30,6 +30,35 @@ function Remove-Named($folder, $names) {
     Remove-Empty $folder
 }
 
+# Files of the setup, by their paths in YumeMiru's folder, and the folders that are empty then. Where a folder on the way
+# is a link, only the link goes.
+function Remove-Known($files) {
+    foreach ($f in $files) {
+        $at = $root
+        foreach ($n in $f -split '/') {
+            $at = Join-Path $at $n
+            $i = Get-Item -LiteralPath $at -Force -ErrorAction SilentlyContinue
+            if (-not $i) { break }
+            if (Test-Link $i) { Remove-Tree $at; break }
+            if (-not $i.PSIsContainer) { Remove-Tree $at }
+        }
+        for ($d = Split-Path (Join-Path $root $f) -Parent; $d.Length -gt $root.Length; $d = Split-Path $d -Parent) { Remove-Empty $d }
+    }
+}
+
+# Locale Emulator, as far as it's in YumeMiru's folder: what comes in its zip, and what it writes.
+function Remove-LocaleEmulator {
+    $top = Join-Path $root 'runtime\locale-emulator'
+    $i = Get-Item -LiteralPath $top -Force -ErrorAction SilentlyContinue
+    if (-not $i) { return }
+    if (Test-Link $i) { return Remove-Tree $top }
+    $in = @(Get-ChildItem -LiteralPath $top -Force -Directory | Where-Object { $_.Name -eq 'for-yumemiru' -or $_.Name -like 'Locale*Emulator*' } | ForEach-Object FullName)
+    foreach ($d in $in + $top) {
+        if (-not (Test-Link (Get-Item -LiteralPath $d -Force))) { Remove-Named (Join-Path $d 'Lang') '*.xaml', '*.xml' }
+        Remove-Named $d 'LE*.exe', 'LE*.dll', 'LE*.xml', 'LoaderDll.dll', 'LocaleEmulator.dll', '*.installer.bak'
+    }
+}
+
 function Remove-Empty($folder) {
     if ((Test-Path -LiteralPath $folder) -and -not (Get-ChildItem -LiteralPath $folder -Force)) { [IO.Directory]::Delete($folder) }
 }
@@ -107,14 +136,17 @@ try {
     }
     $parts = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'parts.json') -Raw | ConvertFrom-Json
     # The largest first: if something is in the way, that's noticed before the small things are gone.
-    foreach ($d in 'llama-vulkan', 'ocr', 'locale-emulator') { Remove-Tree (Join-Path $root "runtime\$d") }
-    Remove-Empty (Join-Path $root 'runtime')
-    $models = Join-Path $root 'models'
-    if (Test-Path -LiteralPath $models) {
-        $ours = $parts | Where-Object { $_.file -like 'models/*' } | ForEach-Object { Split-Path $_.file -Leaf }
-        if (Test-Link (Get-Item -LiteralPath $models -Force)) { Remove-Tree $models } else { Remove-Named $models $ours }
+    foreach ($p in $parts | Sort-Object { -$_.size }) {
+        if ($p.file) { Remove-Known $p.file; continue }
+        # The folder of the archive, or of the one file that was taken out of it.
+        $in = if ($p.files) { $p.unpack.'*' } else { (Split-Path $p.needs[0] -Parent) -replace '\\', '/' }
+        $all_in = if ($p.files) { $p.files | ForEach-Object { "$in/$_" } } else { $p.needs }
+        Remove-Known (@($all_in) + "$in/part.txt")
     }
-    Remove-Named (Join-Path $root 'downloads') (@($parts | ForEach-Object { "$($_.id).*" }) + 'vc_redist.x64.exe')
+    Remove-LocaleEmulator
+    Remove-Empty (Join-Path $root 'runtime')
+    $fetched = $parts | ForEach-Object { $n = $_.id + [IO.Path]::GetExtension(([uri]$_.url).AbsolutePath); $n; "$n.part" }
+    Remove-Named (Join-Path $root 'setup-downloads') (@($fetched) + 'vc_redist.x64.exe')
     if ($all) {
         Remove-Named (Join-Path $data 'games') '*.sqlite', '*.sqlite-*', '*.sqlite.*', '*.names.*', '*.about.*', '*.cover', '*.cover.*', '*.history.txt', '*.new'
         Remove-Named (Join-Path $data 'journal') '*.records', '*.jsonl', '*.new'

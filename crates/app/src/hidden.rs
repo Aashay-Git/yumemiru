@@ -24,6 +24,8 @@ pub struct Private {
     pub games: Vec<Hidden>,
     /// Their own settings, by code name.
     pub settings: Table,
+    /// Names whose files go as soon as nothing uses them any more. That can be after the next start.
+    pub leaving: Vec<String>,
 }
 
 const CODE: &str = "hidden-";

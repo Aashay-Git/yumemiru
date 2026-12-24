@@ -141,29 +141,33 @@ pub fn numbered(answer: &str, n: usize) -> Vec<Option<String>> {
 }
 
 /// Is the model talking to us instead of translating? It does that when the text makes no sense to it.
-pub fn chatty(t: &str) -> bool {
-    const SIGNS: [&str; 18] = [
-        "more context",
-        "provide the",
-        "provide more",
-        "source text",
-        "the text you",
-        "to translate",
-        "translation",
-        "translate this",
-        "as an ai",
-        "i'm sorry, but i",
-        "i cannot assist",
-        "i can't assist",
-        "original text",
-        "incomplete sentence",
-        "japanese text",
-        "japanese character",
-        "the phrase",
-        "please provide",
+/// Not when the Japanese itself is about these things.
+pub fn chatty(source: &str, t: &str) -> bool {
+    const TEXT: &[&str] = &["文", "訳", "テキスト", "日本語"];
+    const GIVE: &[&str] = &["提供", "提出", "提示", "用意", "差し出", "差出"];
+    const HELP: &[&str] = &["助", "手伝", "協力", "手を貸", "力に", "力を貸", "援"];
+    const SIGNS: [(&str, &[&str]); 18] = [
+        ("more context", &["文脈"]),
+        ("provide the", GIVE),
+        ("provide more", GIVE),
+        ("source text", TEXT),
+        ("the text you", TEXT),
+        ("to translate", &["訳", "日本語"]),
+        ("translation", &["訳", "日本語"]),
+        ("translate this", &["訳", "日本語"]),
+        ("as an ai", &["AI", "ＡＩ", "人工知能"]),
+        ("i'm sorry, but i", &["ごめ", "すみま", "すまな", "すまん", "悪い", "申し訳", "申しわけ", "残念", "失礼", "恐れ入"]),
+        ("i cannot assist", HELP),
+        ("i can't assist", HELP),
+        ("original text", TEXT),
+        ("incomplete sentence", TEXT),
+        ("japanese text", &["日本語", "和文"]),
+        ("japanese character", &["日本", "和風"]),
+        ("the phrase", &["言葉", "フレーズ", "文句", "言い回し", "言い方", "一言", "ひとこと", "セリフ", "台詞", "せりふ", "句", "語"]),
+        ("please provide", GIVE),
     ];
     let t = t.to_lowercase();
-    SIGNS.iter().any(|s| t.contains(s))
+    SIGNS.iter().any(|(s, about)| t.contains(s) && !about.iter().any(|a| source.contains(a)))
 }
 
 /// Tidy one answer. `None` means it's unusable and should be asked again.
@@ -183,7 +187,7 @@ pub fn tidy(source: &str, answer: &str) -> Option<String> {
     let t = t.trim().to_string();
     let n = t.chars().count();
     let too_long = n > source.chars().count() * 6 + 36;
-    if t.is_empty() || (chatty(&t) && !source.contains("訳") && !source.contains("日本語")) || too_long || japanese_count(&t) * 4 > n {
+    if t.is_empty() || chatty(source, &t) || too_long || japanese_count(&t) * 4 > n {
         return None;
     }
     Some(right_day(source, t))
@@ -221,6 +225,18 @@ pub const DROP_ENDINGS: &str = "Leave out Japanese honorifics such as -san, -kun
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_line_about_translating_or_saying_sorry_isnt_an_excuse() {
+        assert!(!chatty("ごめん、でも行けない。", "I'm sorry, but I can't go."));
+        assert!(!chatty("その言葉、覚えておくよ。", "I'll remember the phrase."));
+        assert!(!chatty("証拠を提出してください。", "Please provide evidence."));
+        assert!(!chatty("この翻訳は変だ。", "This translation is odd."));
+        // One sign that fits doesn't excuse another.
+        assert!(chatty("ごめん……", "I'm sorry, but I need more context."));
+        assert!(chatty("はい。", "Please provide the Japanese text."));
+        assert!(chatty("行こう！", "Translation: Let's go!"));
+    }
 
     #[test]
     fn who_is_he_or_she_is_told_even_without_earlier_lines() {

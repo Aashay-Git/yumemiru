@@ -10,5 +10,6 @@ The first public version.
 - Two translators: one for the best quality, and a lighter one for smaller graphics cards and heavy 3D games. YumeMiru can change over by itself
 - Or a language model of your own
 - A library with covers, settings for each game, a list of names, a history to search and correct, and export and import
+- Two games whose programs have the same name keep their names, history and settings apart
 - For learning Japanese: the game's Japanese stays, with its reading and the English above it
 - Text at an angle, text from top to bottom, colours inside a line, and pixel fonts
